@@ -342,6 +342,25 @@ class WorkflowApplicable extends Extension
         }
     }
 
+    /**
+     * Read the workflows of every record in a tree view up front, since checking whether each
+     * record can be edited looks up its workflow.
+     * Hook into {@link Hierarchy::prepopulateTreeDataCache()}.
+     *
+     * @param DataList|array|null $recordList Records to prepopulate for, or null for all records
+     * @param array $options
+     * @internal
+     */
+    protected function onPrepopulateTreeDataCache($recordList = null, array $options = []): void
+    {
+        // Only the whole tree is read up front; other lists keep one lookup per record
+        if ($recordList) {
+            return;
+        }
+
+        $this->getWorkflowService()->prepopulateWorkflowsFor($this->owner->baseClass());
+    }
+
     public function WorkflowInstances()
     {
         return WorkflowInstance::get()->filter([

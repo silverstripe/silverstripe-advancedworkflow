@@ -31,6 +31,14 @@ use Symbiote\AdvancedWorkflow\DataObjects\WorkflowTransition;
 class WorkflowService implements PermissionProvider
 {
     /**
+     * Active and paused workflows read by prepopulateWorkflowsFor(), keyed by
+     * base class and then target ID
+     *
+     * @var array<string, array<int, WorkflowInstance>>
+     */
+    private array $prepopulatedWorkflows = [];
+
+    /**
      * An array of templates that we can create from
      *
      * @var array
@@ -184,16 +192,55 @@ class WorkflowService implements PermissionProvider
         } elseif (is_object($item) && ($item->hasExtension(WorkflowApplicable::class)
                 || $item->hasExtension(FileWorkflowApplicable::class))
         ) {
+            $baseClass = DataObject::getSchema()->baseDataClass($item);
+            if (!$includeComplete && isset($this->prepopulatedWorkflows[$baseClass])) {
+                return $this->prepopulatedWorkflows[$baseClass][$item->ID] ?? null;
+            }
+
             $statuses = ['Active', 'Paused'];
             if ($includeComplete) {
                 $statuses[] = 'Complete';
             }
             return WorkflowInstance::get()->setUseCache(true)->filter([
-                'TargetClass' => DataObject::getSchema()->baseDataClass($item),
+                'TargetClass' => $baseClass,
                 'TargetID' => $item->ID,
                 'WorkflowStatus' => $statuses,
             ])->first();
         }
+    }
+
+    /**
+     * Read the active and paused workflows of every record of a base class in one query, so that
+     * getWorkflowFor() answers from memory when it is called for many records, such as in the site tree.
+     *
+     * Records without a workflow cost nothing to hold, and a site rarely has many workflows in
+     * progress at once. Writing or deleting any workflow instance clears what was read.
+     *
+     * @internal
+     */
+    public function prepopulateWorkflowsFor(string $baseClass): void
+    {
+        $instances = WorkflowInstance::get()->filter([
+            'TargetClass' => $baseClass,
+            'WorkflowStatus' => ['Active', 'Paused'],
+        ]);
+
+        // Keep the first instance per target, as the uncached lookup does
+        $workflows = [];
+        foreach ($instances as $instance) {
+            $workflows[$instance->TargetID] ??= $instance;
+        }
+        $this->prepopulatedWorkflows[$baseClass] = $workflows;
+    }
+
+    /**
+     * Forget the workflows read by prepopulateWorkflowsFor()
+     *
+     * @internal
+     */
+    public function clearPrepopulatedWorkflows(): void
+    {
+        $this->prepopulatedWorkflows = [];
     }
 
     /**
