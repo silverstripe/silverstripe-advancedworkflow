@@ -220,7 +220,7 @@ class WorkflowActionInstance extends DataObject
      */
     public function actionComplete(WorkflowTransition $transition)
     {
-        $this->MemberID = Security::getCurrentUser()->ID;
+        $this->MemberID = Security::getCurrentUser()?->ID ?? 0;
         $this->write();
         $this->extend('onActionComplete', $transition);
     }

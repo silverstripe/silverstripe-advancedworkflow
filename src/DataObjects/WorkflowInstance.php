@@ -350,7 +350,7 @@ class WorkflowInstance extends DataObject
         $this->Title           = $title;
         $this->DefinitionID    = $definition->ID;
         $this->CurrentActionID = $action->ID;
-        $this->InitiatorID     = Security::getCurrentUser()->ID;
+        $this->InitiatorID     = Security::getCurrentUser()?->ID ?? 0;
         $this->write();
 
         $this->Users()->addMany($definition->Users());
@@ -400,7 +400,7 @@ class WorkflowInstance extends DataObject
             // next transition should be run (if only one).
             // input.
             if ($result) {
-                $action->MemberID = Security::getCurrentUser()->ID;
+                $action->MemberID = Security::getCurrentUser()?->ID ?? 0;
                 $action->Finished = true;
                 $action->write();
                 $transition = $this->checkTransitions($action);
