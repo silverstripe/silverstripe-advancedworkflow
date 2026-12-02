@@ -5,7 +5,9 @@ namespace Symbiote\AdvancedWorkflow\Tests;
 use SilverStripe\Dev\SapphireTest;
 use SilverStripe\Security\Member;
 use SilverStripe\Security\Security;
+use Symbiote\AdvancedWorkflow\DataObjects\WorkflowAction;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowActionInstance;
+use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowInstance;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowTransition;
 
@@ -156,5 +158,34 @@ class WorkflowInstanceTest extends SapphireTest
         $transitions = $instance->validTransitions()->column('ID');
         $this->assertNotContains($transition1->ID, $transitions);
         $this->assertContains($transition2->ID, $transitions);
+    }
+
+    /**
+     * A workflow started by code with nobody logged in (e.g. on a public form submission) has no
+     * initiator, and starting and running it must not read a member that isn't there.
+     */
+    public function testAWorkflowStartsAndRunsWithoutALoggedInMember()
+    {
+        $definition = WorkflowDefinition::create(['Title' => 'Started by code']);
+        $definition->write();
+        WorkflowAction::create(['Title' => 'First step', 'WorkflowDefID' => $definition->ID])->write();
+        $this->logOut();
+        $warnings = [];
+        set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
+            $warnings[] = $message;
+            return true;
+        }, E_WARNING);
+
+        try {
+            $instance = WorkflowInstance::create();
+            $instance->beginWorkflow($definition);
+            $instance->execute();
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertSame([], $warnings);
+        $this->assertSame(0, (int) $instance->InitiatorID);
+        $this->assertSame(0, (int) $instance->CurrentAction()->MemberID);
     }
 }
