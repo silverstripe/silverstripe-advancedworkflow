@@ -28,6 +28,10 @@ enum WorkflowStepType: string
     case Assign = 'assign';
     case SetProperty = 'setproperty';
     case Cancel = 'cancel';
+    // A plain WorkflowAction. With no outgoing transitions it ends the
+    // workflow, which gives an approval's "approve" branch somewhere to go
+    // when nothing else follows it.
+    case End = 'end';
 
     /**
      * The concrete WorkflowAction subclass this step type persists as.
@@ -44,6 +48,7 @@ enum WorkflowStepType: string
             WorkflowStepType::Assign => AssignUsersToWorkflowAction::class,
             WorkflowStepType::SetProperty => SetPropertyWorkflowAction::class,
             WorkflowStepType::Cancel => CancelWorkflowAction::class,
+            WorkflowStepType::End => WorkflowAction::class,
         };
     }
 
@@ -60,6 +65,7 @@ enum WorkflowStepType: string
             WorkflowStepType::Assign => 'Assign Users',
             WorkflowStepType::SetProperty => 'Set Property',
             WorkflowStepType::Cancel => 'Reject / Cancel',
+            WorkflowStepType::End => 'End',
         };
     }
 
@@ -82,8 +88,9 @@ enum WorkflowStepType: string
 
     /**
      * Resolve the builder step type for a stored WorkflowAction instance/class.
-     * Falls back to Approval for unknown subclasses so an unrecognised action is
-     * still represented (and never silently dropped).
+     * A plain WorkflowAction is an End step. Other unknown subclasses fall back
+     * to Approval so an unrecognised action is still represented (and never
+     * silently dropped); saving keeps their class unless the type is changed.
      *
      * @param class-string<WorkflowAction>|string $className
      */

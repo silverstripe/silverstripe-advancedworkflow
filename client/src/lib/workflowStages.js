@@ -26,6 +26,8 @@ export const STEP_TYPES = Object.freeze({
   UNPUBLISH: 'unpublish',
   SET_PROPERTY: 'setproperty',
   CANCEL: 'cancel',
+  // A plain step with no transitions: reaching it ends the workflow.
+  END: 'end',
 });
 
 export const STAGE_KIND = Object.freeze({
@@ -56,6 +58,7 @@ const DEFAULT_TITLES = Object.freeze({
   [STEP_TYPES.APPROVAL]: 'Review & approve',
   [STEP_TYPES.CANCEL]: 'Reject changes',
   [STEP_TYPES.PUBLISH]: 'Publish',
+  [STEP_TYPES.END]: 'Approved',
 });
 
 // Matches the server's reject/approve title heuristic
@@ -134,19 +137,20 @@ const collectRejectReachable = (steps) => {
 const approveTransition = (step) => transitionsOf(step).find((t) => !isRejectTransition(t)) || null;
 const rejectTransition = (step) => transitionsOf(step).find(isRejectTransition) || null;
 
-const makeReviewStage = (anchor, support) => {
-  const approve = approveTransition(anchor);
-  const reject = rejectTransition(anchor);
+// A transition into an end step means "the workflow ends here", which the
+// stage model represents as no target.
+const targetIdOf = (transition, endIds) => (
+  transition && !endIds.has(transition.nextStepId) ? transition.nextStepId : ''
+);
 
-  return {
-    id: `stage-${anchor.id}`,
-    kind: STAGE_KIND.REVIEW,
-    anchor,
-    support: [...support],
-    approveTargetId: approve ? approve.nextStepId : '',
-    rejectTargetId: reject ? reject.nextStepId : '',
-  };
-};
+const makeReviewStage = (anchor, support, endIds) => ({
+  id: `stage-${anchor.id}`,
+  kind: STAGE_KIND.REVIEW,
+  anchor,
+  support: [...support],
+  approveTargetId: targetIdOf(approveTransition(anchor), endIds),
+  rejectTargetId: targetIdOf(rejectTransition(anchor), endIds),
+});
 
 const makePublishStage = (anchor) => ({
   id: `stage-${anchor.id}`,
@@ -166,7 +170,7 @@ const makePublishStage = (anchor) => ({
  * loose steps. Anything that is neither anchor nor clean support
  * falls into otherSteps.
  */
-const groupFlow = (flowSteps) => {
+const groupFlow = (flowSteps, endIds) => {
   const stages = [];
   const otherSteps = [];
   let support = [];
@@ -178,7 +182,7 @@ const groupFlow = (flowSteps) => {
 
   flowSteps.forEach((step) => {
     if (step.type === STEP_TYPES.APPROVAL) {
-      stages.push(makeReviewStage(step, support));
+      stages.push(makeReviewStage(step, support, endIds));
       support = [];
     } else if (step.type === STEP_TYPES.PUBLISH) {
       flushSupportToOther();
@@ -200,27 +204,40 @@ const groupFlow = (flowSteps) => {
   return { stages, otherSteps, approvedOutcome };
 };
 
+const hasInbound = (steps, id) => steps.some((step) => transitionsOf(step).some((t) => t.nextStepId === id));
+
+/**
+ * Ids of end steps that only mark where the workflow finishes: an end step
+ * with no transitions of its own that something leads into. The builder
+ * shows these as "End of workflow" rather than as steps.
+ */
+const collectEndIds = (steps) => new Set(steps
+  .filter((step) => step.type === STEP_TYPES.END && transitionsOf(step).length === 0 && hasInbound(steps, step.id))
+  .map((step) => step.id));
+
 /**
  * Project a flat steps array into the stage read-model. Returns the
  * SAME step objects (never copies), so ids/titles/transitions round
  * trip untouched.
  *
  * @param {Array} steps
- * @returns {{stages: Array, rejection: Array, approvedOutcome: Array, otherSteps: Array}}
+ * @returns {{stages: Array, rejection: Array, approvedOutcome: Array, otherSteps: Array, endSteps: Array}}
  */
 export const buildStages = (steps) => {
   const list = Array.isArray(steps) ? steps : [];
 
   if (list.length === 0) {
-    return { stages: [], rejection: [], approvedOutcome: [], otherSteps: [] };
+    return { stages: [], rejection: [], approvedOutcome: [], otherSteps: [], endSteps: [] };
   }
 
+  const endIds = collectEndIds(list);
   const rejectIds = collectRejectReachable(list);
-  const flowSteps = list.filter((step) => !rejectIds.has(step.id));
-  const rejection = list.filter((step) => rejectIds.has(step.id));
+  const flowSteps = list.filter((step) => !rejectIds.has(step.id) && !endIds.has(step.id));
+  const rejection = list.filter((step) => rejectIds.has(step.id) && !endIds.has(step.id));
+  const endSteps = list.filter((step) => endIds.has(step.id));
 
-  const { stages, otherSteps, approvedOutcome } = groupFlow(flowSteps);
-  return { stages, rejection, approvedOutcome, otherSteps };
+  const { stages, otherSteps, approvedOutcome } = groupFlow(flowSteps, endIds);
+  return { stages, rejection, approvedOutcome, otherSteps, endSteps };
 };
 
 /** The step a stage is entered through (its first support step, or its anchor). */
@@ -379,6 +396,9 @@ export const insertPublishStage = (steps, at = {}) => {
   next.splice(rejectionInsertIndex(next), 0, publish);
 
   if (afterStage && afterStage.kind === STAGE_KIND.REVIEW) {
+    // Whatever followed the approval (e.g. notifying the author) now
+    // follows the publish step instead.
+    setForwardTarget(publish, afterStage.approveTargetId);
     setForwardTarget(next[indexOfId(next, afterStage.anchor.id)], publish.id);
   }
 
@@ -503,4 +523,87 @@ export const setSupportEnabled = (steps, stageId, supportType, enabled) => {
   }
 
   return next;
+};
+
+/**
+ * Add a step that runs once the content has passed every stage, for
+ * example notifying the author. It goes after the last stage and any
+ * steps already running on approval, and leads to whatever those led to.
+ *
+ * @param {Array} steps
+ * @param {string} type A support type, e.g. STEP_TYPES.NOTIFICATION
+ * @returns {Array} new steps
+ */
+export const appendApprovedStep = (steps, type) => {
+  const next = cloneSteps(steps);
+  const model = buildStages(next);
+  const lastStage = model.stages[model.stages.length - 1];
+
+  if (!lastStage) {
+    return next;
+  }
+
+  const outcomeIds = new Set(model.approvedOutcome.map((step) => step.id));
+  const byId = new Map(next.map((step) => [step.id, step]));
+  let tail = byId.get(lastStage.anchor.id);
+  const visited = new Set([tail.id]);
+
+  for (;;) {
+    const forward = approveTransition(tail);
+    const following = forward ? byId.get(forward.nextStepId) : null;
+
+    if (!following || !outcomeIds.has(following.id) || visited.has(following.id)) {
+      break;
+    }
+    visited.add(following.id);
+    tail = following;
+  }
+
+  const forward = approveTransition(tail);
+  const endIds = collectEndIds(next);
+  const successorId = forward && !endIds.has(forward.nextStepId) ? forward.nextStepId : '';
+
+  const added = makeStep(type);
+  setForwardTarget(added, successorId);
+  setForwardTarget(tail, added.id);
+  next.splice(indexOfId(next, tail.id) + 1, 0, added);
+
+  return next;
+};
+
+/**
+ * Make the step list safe to save:
+ *  - an approval with a reject transition but nothing to approve to gets an
+ *    Approve transition to a shared end step. With only one transition the
+ *    engine would follow the reject automatically, rejecting the content
+ *    without anyone deciding.
+ *  - end steps that nothing leads into any more are dropped, unless one is
+ *    the workflow's first step.
+ *
+ * @param {Array} steps
+ * @returns {Array} new steps
+ */
+export const ensureWorkflowEnds = (steps) => {
+  const next = cloneSteps(Array.isArray(steps) ? steps : []);
+  const needsEnd = next.filter((step) => (
+    step.type === STEP_TYPES.APPROVAL && rejectTransition(step) && !approveTransition(step)
+  ));
+
+  if (needsEnd.length > 0) {
+    let end = next.find((step) => step.type === STEP_TYPES.END && transitionsOf(step).length === 0);
+
+    if (!end) {
+      end = makeStep(STEP_TYPES.END);
+      next.splice(rejectionInsertIndex(next), 0, end);
+    }
+
+    needsEnd.forEach((step) => setForwardTarget(step, end.id));
+  }
+
+  return next.filter((step, index) => (
+    index === 0
+    || step.type !== STEP_TYPES.END
+    || transitionsOf(step).length > 0
+    || hasInbound(next, step.id)
+  ));
 };

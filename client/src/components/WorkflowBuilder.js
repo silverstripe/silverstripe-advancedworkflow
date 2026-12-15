@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useId } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import i18n from 'i18n';
 import Icon from './Icon';
 import FieldLabel from './FieldLabel';
@@ -13,10 +13,15 @@ import {
   insertPublishStage,
   removeStage as removeStageOp,
   setSupportEnabled,
+  appendApprovedStep,
+  ensureWorkflowEnds,
+  entryStepId,
 } from '../lib/workflowStages';
 import { configFieldsFor, transitionTypes, metaFor } from '../lib/stepMeta';
 import onActivateKey from '../lib/keyboard';
-import { ENDPOINT, getJson, postJson } from '../lib/api';
+import { ENDPOINT, getJson } from '../lib/api';
+import { setFormValue, setTrackedFormValue } from '../lib/cmsForm';
+import useDomId from '../lib/domId';
 import { LOAD_FAILURE, classifyLoadFailure } from '../lib/workflowResponse';
 
 // Whether the definition's steps have been read from the server. The builder
@@ -44,20 +49,25 @@ const loadFailureMessage = (failure) => ({
 // sit outside the stage model and are wired manually.
 const ADVANCED_STEP_TYPES = Object.freeze([STEP_TYPES.SET_PROPERTY, STEP_TYPES.UNPUBLISH]);
 
-export default function WorkflowBuilder({ definitionId }) {
-  // Workflow metadata (title, description, assigned groups/users, …) is
-  // owned by the CMS Main tab; the builder only edits the step/flow
-  // structure, so saving here never clobbers Main-tab fields.
+/**
+ * Edits a workflow definition's steps. Workflow metadata (title, description,
+ * assigned groups/users, …) belongs to the CMS Main tab. The builder never
+ * saves by itself: it writes its steps, with the revision it loaded, into the
+ * edit form's `stateField`, and the form's Save button saves them.
+ */
+export default function WorkflowBuilder({ definitionId, stateField }) {
   const [meta, setMeta] = useState({ groups: {}, users: {} });
   const [userLabels, setUserLabels] = useState({});
   const [steps, setSteps] = useState([]);
+  const [revision, setRevision] = useState('');
   const [selectedId, setSelectedId] = useState(null);
-  const idBase = useId();
+  const idBase = useDomId('wf-builder');
   const fieldId = (...parts) => [idBase, ...parts].join('-');
-  const [isSaving, setIsSaving] = useState(false);
-  const [saveMessage, setSaveMessage] = useState(null);
   const [loadState, setLoadState] = useState(definitionId ? LOAD_STATE.LOADING : LOAD_STATE.READY);
   const [loadError, setLoadError] = useState(null);
+  const rootRef = useRef(null);
+  // The steps as loaded; anything else is an unsaved change.
+  const loadedStepsRef = useRef(steps);
 
   const loadMeta = useCallback(() => {
     getJson(ENDPOINT.WORKFLOW_META)
@@ -87,20 +97,47 @@ export default function WorkflowBuilder({ definitionId }) {
           setLoadState(LOAD_STATE.FAILED);
           return;
         }
+        const loadedSteps = Array.isArray(data.steps) ? data.steps : [];
+        loadedStepsRef.current = loadedSteps;
+        // A form shown again after a failed save still carries the changes
+        // that failed; they no longer match what was just loaded.
+        if (stateField && rootRef.current) {
+          setFormValue(rootRef.current, stateField, '');
+        }
         setUserLabels(data.userLabels || {});
-        setSteps(Array.isArray(data.steps) ? data.steps : []);
+        setRevision(data.revision || '');
+        setSteps(loadedSteps);
         setLoadState(LOAD_STATE.READY);
       })
       .catch(() => {
         setLoadError(loadFailureMessage(classifyLoadFailure(null)));
         setLoadState(LOAD_STATE.FAILED);
       });
-  }, [definitionId]);
+  }, [definitionId, stateField]);
 
   useEffect(() => {
     loadMeta();
     loadDefinition();
   }, [loadMeta, loadDefinition]);
+
+  // Hand changed steps to the edit form, which saves them and warns before
+  // they are lost.
+  useEffect(() => {
+    if (!stateField || !rootRef.current || steps === loadedStepsRef.current) {
+      return;
+    }
+
+    setTrackedFormValue(rootRef.current, stateField, JSON.stringify({
+      revision,
+      steps: ensureWorkflowEnds(steps).map((s) => ({
+        id: s.id,
+        title: s.title,
+        type: s.type,
+        config: s.config || {},
+        transitions: s.transitions || [],
+      })),
+    }));
+  }, [steps, revision, stateField]);
 
   const model = buildStages(steps);
 
@@ -147,6 +184,8 @@ export default function WorkflowBuilder({ definitionId }) {
 
   const addPublishStage = () => applyOp(insertPublishStage(steps, {}));
 
+  const addApprovedNotification = () => applyOp(appendApprovedStep(steps, STEP_TYPES.NOTIFICATION));
+
   const removeStage = (stageId) => {
     const stage = model.stages.find((s) => s.id === stageId);
     applyOp(removeStageOp(steps, stageId));
@@ -166,35 +205,25 @@ export default function WorkflowBuilder({ definitionId }) {
     setSelectedId(id);
   };
 
+  // Stages reuse the same step names, so a step that opens a stage is
+  // named by its stage.
+  const stageNumberByEntryId = new Map(model.stages.map((stage, index) => [entryStepId(stage), index + 1]));
+
   const stepTitle = (id) => {
     const found = steps.find((s) => s.id === id);
-    return found ? found.title : '—';
-  };
 
-  const saveWorkflow = async () => {
-    setIsSaving(true);
-    setSaveMessage(null);
-
-    try {
-      const response = await postJson(ENDPOINT.SAVE_WORKFLOW, {
-        id: definitionId || null,
-        steps: steps.map((s) => ({
-          id: s.id,
-          title: s.title,
-          type: s.type,
-          config: s.config || {},
-          transitions: s.transitions || [],
-        })),
-      });
-
-      if (!response.ok) throw new Error('Save failed');
-      setSaveMessage({ ok: true, text: i18n._t('WorkflowBuilder.SAVED', 'Saved') });
-      setTimeout(() => setSaveMessage(null), 3000);
-    } catch {
-      setSaveMessage({ ok: false, text: i18n._t('WorkflowBuilder.SAVE_FAILED', 'Failed to save') });
-    } finally {
-      setIsSaving(false);
+    if (!found) {
+      return '—';
     }
+
+    const stageNumber = stageNumberByEntryId.get(id);
+
+    return stageNumber
+      ? i18n.inject(i18n._t('WorkflowBuilder.STAGE_STEP_TITLE', 'Stage {number}: {title}'), {
+        number: stageNumber,
+        title: found.title,
+      })
+      : found.title;
   };
 
   const selectedStep = steps.find((s) => s.id === selectedId);
@@ -420,7 +449,7 @@ export default function WorkflowBuilder({ definitionId }) {
             step,
             'approve',
             <><Icon name="check" /> {i18n._t('WorkflowBuilder.IF_APPROVED_GO_TO', 'If approved, go to:')}</>,
-            i18n._t('WorkflowBuilder.NEXT_STEP_IN_ORDER', 'Next step in order')
+            i18n._t('WorkflowBuilder.END_WORKFLOW_APPROVE', 'End workflow (approve)')
           )}
           {renderTransitionRow(
             step,
@@ -501,7 +530,7 @@ export default function WorkflowBuilder({ definitionId }) {
   );
 
   return (
-    <div className="wf-builder">
+    <div className="wf-builder" ref={rootRef}>
       <div className="wf-builder__header">
         <div>
           <span className="wf-builder__heading">{i18n._t('WorkflowBuilder.HEADING', 'Visual Workflow Builder')}</span>
@@ -511,26 +540,9 @@ export default function WorkflowBuilder({ definitionId }) {
               'A workflow is a series of review stages. Each stage assigns reviewers, notifies them, '
                 + 'then waits for them to approve or reject. Approved content moves to the next stage; '
                 + 'rejected content follows the rejection path. Add a stage to begin — the standard steps '
-                + 'are created for you.'
+                + 'are created for you. Changes are saved with the page\'s Save button.'
             )}
           </p>
-        </div>
-        <div className="wf-builder__actions">
-          {saveMessage && (
-            <span className={`wf-builder__msg ${saveMessage.ok ? '' : 'wf-builder__msg--error'}`}>
-              <Icon name={saveMessage.ok ? 'check' : 'cross'} /> {saveMessage.text}
-            </span>
-          )}
-          <button
-            className="wf-builder__btn wf-builder__btn--save"
-            onClick={saveWorkflow}
-            disabled={isSaving || loadState !== LOAD_STATE.READY}
-            type="button"
-          >
-            {isSaving
-              ? i18n._t('WorkflowBuilder.SAVING', 'Saving…')
-              : i18n._t('WorkflowBuilder.SAVE', 'Save Workflow')}
-          </button>
         </div>
       </div>
 
@@ -579,6 +591,11 @@ export default function WorkflowBuilder({ definitionId }) {
                 {!hasPublishStage && (
                   <button type="button" className="wf-builder__btn" onClick={addPublishStage}>
                     <Icon name="publish" /> {i18n._t('WorkflowBuilder.ADD_PUBLISH_STAGE', 'Add “publish when approved”')}
+                  </button>
+                )}
+                {model.stages.length > 0 && (
+                  <button type="button" className="wf-builder__btn" onClick={addApprovedNotification}>
+                    <Icon name="notification" /> {i18n._t('WorkflowBuilder.ADD_APPROVED_NOTIFICATION', 'Add “notify when approved”')}
                   </button>
                 )}
               </div>

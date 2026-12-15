@@ -1,6 +1,7 @@
-import React, { useState, useRef, useEffect, useId } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import i18n from 'i18n';
 import Icon from './Icon';
+import useDomId from '../lib/domId';
 
 /**
  * Compact, searchable multi-select. Collapsed it shows the chosen items as
@@ -32,7 +33,7 @@ export default function MultiSelect({ options, value, onChange, placeholder, onS
   const [labelCache, setLabelCache] = useState({});
   const ref = useRef(null);
   const timer = useRef(null);
-  const optionIdBase = useId();
+  const optionIdBase = useDomId('wf-ms');
 
   useEffect(() => {
     const onDocMouseDown = (e) => {
@@ -93,6 +94,8 @@ export default function MultiSelect({ options, value, onChange, placeholder, onS
     const set = new Set(selected);
     if (set.has(String(id))) { set.delete(String(id)); } else { set.add(String(id)); }
     emit(Array.from(set));
+    // A pick completes the search, so the box is ready for the next one.
+    setQuery('');
   };
   const remove = (id) => emit(selected.filter((s) => s !== String(id)));
 

@@ -4,14 +4,12 @@ declare(strict_types=1);
 
 namespace Symbiote\AdvancedWorkflow\Controllers;
 
-use Exception;
 use SilverStripe\Admin\AdminController;
 use SilverStripe\Control\Director;
 use SilverStripe\Control\HTTPRequest;
 use SilverStripe\Control\HTTPResponse;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\ORM\DataObject;
-use SilverStripe\Security\SecurityToken;
 use SilverStripe\Versioned\Versioned;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
 use Symbiote\AdvancedWorkflow\Services\WorkflowBuilderService;
@@ -42,7 +40,6 @@ class WorkflowBuilderController extends AdminController
         'searchUsers',
         'workflowData',
         'loadDefinition',
-        'saveWorkflow',
     ];
 
     public function getClientConfig(): array
@@ -127,35 +124,6 @@ class WorkflowBuilderController extends AdminController
         }
 
         return $this->jsonResponse($data);
-    }
-
-    public function saveWorkflow(HTTPRequest $request): HTTPResponse
-    {
-        if (!$request->isPOST()) {
-            return $this->jsonResponse(['error' => 'Method not allowed'], 405);
-        }
-
-        if (!SecurityToken::inst()->checkRequest($request)) {
-            return $this->jsonResponse(['error' => 'Invalid security token'], 400);
-        }
-
-        if (!$this->canManageWorkflows()) {
-            return $this->forbidden();
-        }
-
-        $data = json_decode($request->getBody(), true);
-
-        if (!is_array($data)) {
-            return $this->jsonResponse(['error' => 'Invalid JSON payload'], 400);
-        }
-
-        $service = Injector::inst()->get(WorkflowBuilderService::class);
-
-        try {
-            return $this->jsonResponse($service->saveDefinition($data));
-        } catch (Exception $e) {
-            return $this->jsonResponse(['error' => $e->getMessage()], 500);
-        }
     }
 
     /**

@@ -8,6 +8,8 @@ import {
   insertPublishStage,
   removeStage,
   setSupportEnabled,
+  appendApprovedStep,
+  ensureWorkflowEnds,
 } from '../src/lib/workflowStages';
 
 // A transition as the builder payload carries it.
@@ -54,7 +56,7 @@ const allSteps = (m) => [
 
 describe('buildStages projection', () => {
   it('returns empty buckets for empty input', () => {
-    const empty = { stages: [], rejection: [], approvedOutcome: [], otherSteps: [] };
+    const empty = { stages: [], rejection: [], approvedOutcome: [], otherSteps: [], endSteps: [] };
     expect(buildStages([])).toEqual(empty);
     expect(buildStages(undefined)).toEqual(empty);
   });
@@ -217,5 +219,125 @@ describe('pure stage operations', () => {
 
     const lastGate = result.find((s) => s.id === '6');
     expect(lastGate.transitions.find((t) => t.title === 'Approve').nextStepId).toBe(publishStage.anchor.id);
+  });
+});
+
+describe('workflow ends', () => {
+  const singleStage = () => [
+    step('1', 'Assign', STEP_TYPES.ASSIGN, [tx('t1', 'Next', '2')]),
+    step('2', 'Notify', STEP_TYPES.NOTIFICATION, [tx('t2', 'Next', '3')]),
+    step('3', 'Review', STEP_TYPES.APPROVAL, [tx('t3', 'Reject', '4')]),
+    step('4', 'Reject changes', STEP_TYPES.CANCEL),
+  ];
+
+  it('gives an approval with only a reject transition an approve transition to an end step', () => {
+    const next = ensureWorkflowEnds(singleStage());
+    const review = next.find((s) => s.id === '3');
+    const end = next.find((s) => s.type === STEP_TYPES.END);
+
+    expect(end).toBeDefined();
+    expect(end.transitions).toEqual([]);
+    expect(review.transitions).toHaveLength(2);
+    expect(review.transitions.find((t) => !isRejectTransition(t)).nextStepId).toBe(end.id);
+  });
+
+  it('shares one end step between every approval that needs one', () => {
+    const steps = insertReviewStage(singleStage(), { afterStageId: 'stage-3' })
+      .map((s) => (s.id === '3' ? { ...s, transitions: s.transitions.filter(isRejectTransition) } : s));
+
+    const next = ensureWorkflowEnds(steps);
+
+    expect(next.filter((s) => s.type === STEP_TYPES.END)).toHaveLength(1);
+  });
+
+  it('leaves approvals that already lead somewhere alone', () => {
+    const steps = exampleSteps();
+
+    expect(ensureWorkflowEnds(steps)).toEqual(steps);
+  });
+
+  it('drops end steps nothing leads to any more', () => {
+    const steps = ensureWorkflowEnds(singleStage());
+    const end = steps.find((s) => s.type === STEP_TYPES.END);
+    const rewired = steps.map((s) => (s.id === '3'
+      ? { ...s, transitions: s.transitions.filter((t) => t.nextStepId !== end.id) }
+      : s));
+    rewired.push(step('5', 'Approved', STEP_TYPES.END));
+
+    const next = ensureWorkflowEnds(rewired);
+
+    expect(next.find((s) => s.id === '5')).toBeUndefined();
+    expect(next.filter((s) => s.type === STEP_TYPES.END)).toHaveLength(1);
+  });
+
+  it('keeps an end step that is the first step', () => {
+    const steps = [step('1', 'Only', STEP_TYPES.END)];
+
+    expect(ensureWorkflowEnds(steps)).toEqual(steps);
+  });
+
+  it('shows a transition into an end step as the end of the workflow, not as a step', () => {
+    const m = buildStages(ensureWorkflowEnds(singleStage()));
+
+    expect(m.stages).toHaveLength(1);
+    expect(m.stages[0].approveTargetId).toBe('');
+    expect(m.endSteps).toHaveLength(1);
+    expect(m.otherSteps).toEqual([]);
+    expect(m.approvedOutcome).toEqual([]);
+  });
+
+  it('shows an end step with no way in as an ordinary step', () => {
+    const m = buildStages([...singleStage(), step('9', 'Hand built', STEP_TYPES.END)]);
+
+    expect(m.endSteps).toEqual([]);
+    expect(m.approvedOutcome.map((s) => s.id).concat(m.otherSteps.map((s) => s.id))).toContain('9');
+  });
+});
+
+describe('appendApprovedStep', () => {
+  it('runs a notification after the final approval instead of ending there', () => {
+    const steps = ensureWorkflowEnds([
+      step('1', 'Review', STEP_TYPES.APPROVAL, [tx('t1', 'Reject', '2')]),
+      step('2', 'Reject changes', STEP_TYPES.CANCEL),
+    ]);
+
+    const next = ensureWorkflowEnds(appendApprovedStep(steps, STEP_TYPES.NOTIFICATION));
+    const m = buildStages(next);
+    const notify = next.find((s) => s.type === STEP_TYPES.NOTIFICATION);
+
+    expect(m.stages[0].approveTargetId).toBe(notify.id);
+    expect(m.approvedOutcome.map((s) => s.id)).toEqual([notify.id]);
+    expect(notify.transitions).toEqual([]);
+    expect(next.find((s) => s.type === STEP_TYPES.END)).toBeUndefined();
+  });
+
+  it('adds after the steps that already run on approval', () => {
+    const next = appendApprovedStep(exampleSteps(), STEP_TYPES.NOTIFICATION);
+    const added = next.find((s) => !exampleSteps().some((e) => e.id === s.id));
+
+    expect(next.find((s) => s.id === '8').transitions[0].nextStepId).toBe(added.id);
+    expect(buildStages(next).approvedOutcome.map((s) => s.id)).toEqual(['7', '8', added.id]);
+  });
+
+  it('keeps existing transition ids on the step it follows', () => {
+    const next = appendApprovedStep(exampleSteps(), STEP_TYPES.NOTIFICATION);
+
+    expect(next.find((s) => s.id === '6').transitions.map((t) => t.id)).toEqual(['t7', 't8']);
+  });
+
+  it('does nothing without a stage', () => {
+    const steps = [step('1', 'Notify', STEP_TYPES.NOTIFICATION)];
+
+    expect(appendApprovedStep(steps, STEP_TYPES.NOTIFICATION)).toEqual(steps);
+  });
+});
+
+describe('insertPublishStage', () => {
+  it('keeps the steps that ran on approval, after publishing', () => {
+    const next = insertPublishStage(exampleSteps(), {});
+    const publish = next.find((s) => s.type === STEP_TYPES.PUBLISH);
+
+    expect(next.find((s) => s.id === '6').transitions.find((t) => t.id === 't7').nextStepId).toBe(publish.id);
+    expect(publish.transitions[0].nextStepId).toBe('7');
   });
 });

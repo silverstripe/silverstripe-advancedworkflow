@@ -13,7 +13,6 @@ use SilverStripe\Control\HTTPResponse;
 use SilverStripe\Control\Session;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Dev\FunctionalTest;
-use SilverStripe\Security\SecurityToken;
 use Symbiote\AdvancedWorkflow\Actions\AssignUsersToWorkflowAction;
 use Symbiote\AdvancedWorkflow\Actions\SimpleApprovalWorkflowAction;
 use Symbiote\AdvancedWorkflow\Controllers\WorkflowBuilderController;
@@ -71,7 +70,7 @@ class WorkflowBuilderControllerTest extends FunctionalTest
 
         $this->assertSame(200, $response->getStatusCode());
         $this->assertSame(
-            [['id' => (int)$definition->ID, 'title' => 'Apply for approval']],
+            [['id' => (int)$definition->ID, 'title' => 'Submit for review']],
             $this->decode($response)['availableWorkflows']
         );
     }
@@ -184,42 +183,6 @@ class WorkflowBuilderControllerTest extends FunctionalTest
         $this->assertSame(400, $this->getWorkflowData('1', '')->getStatusCode());
     }
 
-    public function testSaveWorkflowRejectsRequestsWithoutSecurityToken(): void
-    {
-        SecurityToken::enable();
-
-        $response = $this->postSave(['title' => 'Unsafe', 'steps' => []], []);
-
-        $this->assertSame(400, $response->getStatusCode());
-        $this->assertSame(0, WorkflowDefinition::get()->filter('Title', 'Unsafe')->count());
-    }
-
-    public function testSaveWorkflowAcceptsRequestsWithSecurityToken(): void
-    {
-        SecurityToken::enable();
-        $token = SecurityToken::inst();
-
-        $response = $this->postSave(
-            ['title' => 'Safe', 'steps' => []],
-            ['X-' . ucwords(strtolower($token->getName())) => $token->getValue()]
-        );
-
-        $this->assertSame(200, $response->getStatusCode());
-        $this->assertSame(1, WorkflowDefinition::get()->filter('Title', 'Safe')->count());
-    }
-
-    public function testSaveWorkflowRequiresPost(): void
-    {
-        $this->assertSame(405, $this->get($this->endpoint('saveWorkflow'))->getStatusCode());
-    }
-
-    public function testSaveWorkflowForbidsUsersWhoCannotCreateWorkflows(): void
-    {
-        $this->logInWithPermission(WorkflowBuilderControllerTest::PAGES_SECTION_ACCESS);
-
-        $this->assertSame(403, $this->postSave(['title' => 'Nope', 'steps' => []], [])->getStatusCode());
-    }
-
     /**
      * The client reads endpoint URLs from the admin client config. They are
      * absolute, so they work when the CMS is installed in a subdirectory.
@@ -229,7 +192,7 @@ class WorkflowBuilderControllerTest extends FunctionalTest
         $endpoints = WorkflowBuilderController::singleton()->getClientConfig()['endpoints'];
 
         $this->assertSame(
-            ['workflowMeta', 'searchUsers', 'workflowData', 'loadDefinition', 'saveWorkflow'],
+            ['workflowMeta', 'searchUsers', 'workflowData', 'loadDefinition'],
             array_keys($endpoints)
         );
         $this->assertStringStartsWith(Director::absoluteBaseURL(), $endpoints['workflowData']);
@@ -326,22 +289,6 @@ class WorkflowBuilderControllerTest extends FunctionalTest
             'ID' => $id,
             'ClassName' => $className,
         ]));
-    }
-
-    /**
-     * @param array<string, mixed> $payload
-     * @param array<string, string> $headers
-     */
-    private function postSave(array $payload, array $headers): HTTPResponse
-    {
-        return $this->mainSession->sendRequest(
-            'POST',
-            $this->endpoint('saveWorkflow'),
-            [],
-            $headers,
-            null,
-            (string)json_encode($payload)
-        );
     }
 
     /**

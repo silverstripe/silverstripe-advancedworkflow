@@ -542,14 +542,25 @@ $wf-tree-trunk-x: $wf-stage-padding-x + $wf-stage-num-size * 0.5;
   }
 
   // Right content area
+  // Stays in view while the stage list scrolls, so the selected step's
+  // form opens where the editor is looking.
   &__content {
+    position: sticky;
+    top: rem(16);
+    align-self: flex-start;
     flex: 1;
     min-width: 0;
+    max-height: calc(100vh - #{rem(160)});
     border: rem(1) solid $cms-border-default;
     border-radius: $cms-radius;
     background: $cms-white;
     box-shadow: $cms-shadow-xs;
     overflow-y: auto;
+
+    @media (width <= 34rem) {
+      position: static;
+      max-height: none;
+    }
   }
 
   &__content-empty {

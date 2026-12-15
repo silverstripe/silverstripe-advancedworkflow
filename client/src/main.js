@@ -41,7 +41,14 @@ const mountWorkflowPanel = (el) => {
 };
 
 const mountWorkflowBuilder = (el) => {
-  mount(el, <WorkflowBuilder definitionId={el ? el.dataset.definitionId || null : null} />);
+  if (!el) {
+    return;
+  }
+
+  // An unsaved definition has ID 0 and no steps to load yet.
+  const definitionId = parseInt(el.dataset.definitionId, 10) || null;
+
+  mount(el, <WorkflowBuilder definitionId={definitionId} stateField={el.dataset.stateField} />);
 };
 
 // Entwine's onmatch fires whenever a matching element enters the DOM,

@@ -39,7 +39,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
 
     public function testSaveDefinitionCreatesNewDefinition(): void
     {
-        $result = $this->service->saveDefinition([
+        $result = $this->saveDefinition([
             'title' => 'Test Workflow',
             'steps' => [
                 ['id' => 'step-1', 'title' => 'Review', 'type' => 'approval', 'branches' => []],
@@ -47,7 +47,6 @@ class WorkflowBuilderServiceTest extends SapphireTest
             ],
         ]);
 
-        $this->assertSame('ok', $result['status']);
         $this->assertGreaterThan(0, $result['id']);
 
         $definition = WorkflowDefinition::get()->byID($result['id']);
@@ -61,7 +60,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
      */
     public function testStepsPersistAsRealSubclasses(): void
     {
-        $result = $this->service->saveDefinition([
+        $result = $this->saveDefinition([
             'title' => 'Typed',
             'steps' => [
                 ['id' => 'a', 'title' => 'Assign', 'type' => 'assign', 'branches' => []],
@@ -106,12 +105,12 @@ class WorkflowBuilderServiceTest extends SapphireTest
             ],
         ];
 
-        $first = $this->service->saveDefinition($data);
+        $first = $this->saveDefinition($data);
         $definitionId = $first['id'];
 
         // Re-save what the builder would send back after a reload, twice.
         for ($i = 0; $i < 2; $i++) {
-            $this->service->saveDefinition($this->service->loadDefinition($definitionId));
+            $this->saveDefinition($this->service->loadDefinition($definitionId));
         }
 
         $actions = WorkflowDefinition::get()->byID($definitionId)->Actions()->sort('Sort');
@@ -121,7 +120,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
 
     public function testSaveDefinitionCreatesBranchTransitions(): void
     {
-        $result = $this->service->saveDefinition([
+        $result = $this->saveDefinition([
             'title' => 'Transition Test',
             'steps' => [
                 ['id' => 'a', 'title' => 'Start', 'type' => 'notification', 'branches' => []],
@@ -152,7 +151,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
      */
     public function testSaveIsNonDestructiveOfActionIdentity(): void
     {
-        $create = $this->service->saveDefinition([
+        $create = $this->saveDefinition([
             'title' => 'Identity',
             'steps' => [['id' => 'a', 'title' => 'Review', 'type' => 'approval', 'branches' => []]],
         ]);
@@ -162,7 +161,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
 
         // Reload as the builder would, then save again unchanged.
         $loaded = $this->service->loadDefinition($definitionId);
-        $this->service->saveDefinition($loaded);
+        $this->saveDefinition($loaded);
 
         $actions = WorkflowDefinition::get()->byID($definitionId)->Actions();
         $this->assertCount(1, $actions);
@@ -187,7 +186,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
         $notify->write();
 
         // Builder saves the step back WITHOUT any email config in its payload.
-        $this->service->saveDefinition([
+        $this->saveDefinition([
             'id' => $definition->ID,
             'title' => 'Preserve',
             'steps' => [['id' => (string)$notify->ID, 'title' => 'Notify', 'type' => 'notification', 'branches' => []]],
@@ -205,7 +204,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
         $action = WorkflowAction::create(['Title' => 'Plain step', 'WorkflowDefID' => $definition->ID, 'Sort' => 1]);
         $action->write();
 
-        $this->service->saveDefinition($this->service->loadDefinition((int)$definition->ID));
+        $this->saveDefinition($this->service->loadDefinition((int)$definition->ID));
 
         $this->assertSame(WorkflowAction::class, WorkflowAction::get()->byID($action->ID)->ClassName);
     }
@@ -222,7 +221,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
         ]);
         $action->write();
 
-        $this->service->saveDefinition($this->service->loadDefinition((int)$definition->ID));
+        $this->saveDefinition($this->service->loadDefinition((int)$definition->ID));
 
         $reloaded = WorkflowAction::get()->byID($action->ID);
         $this->assertInstanceOf(CustomNotifyAction::class, $reloaded);
@@ -236,7 +235,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
         $action = CustomNotifyAction::create(['Title' => 'Notify', 'WorkflowDefID' => $definition->ID, 'Sort' => 1]);
         $action->write();
 
-        $this->service->saveDefinition([
+        $this->saveDefinition([
             'id' => $definition->ID,
             'title' => 'Custom',
             'steps' => [['id' => (string)$action->ID, 'title' => 'Notify', 'type' => 'publish', 'branches' => []]],
@@ -251,7 +250,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
      */
     public function testChangingStepTypeConvertsActionClass(): void
     {
-        $create = $this->service->saveDefinition([
+        $create = $this->saveDefinition([
             'title' => 'Convert',
             'steps' => [['id' => 'a', 'title' => 'Step', 'type' => 'approval', 'branches' => []]],
         ]);
@@ -259,7 +258,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
         $definitionId = $create['id'];
         $actionId = (int)WorkflowDefinition::get()->byID($definitionId)->Actions()->first()->ID;
 
-        $this->service->saveDefinition([
+        $this->saveDefinition([
             'id' => $definitionId,
             'title' => 'Convert',
             'steps' => [['id' => (string)$actionId, 'title' => 'Step', 'type' => 'publish', 'branches' => []]],
@@ -277,7 +276,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
         $member = Member::create(['Email' => 'reviewer@example.com']);
         $member->write();
 
-        $create = $this->service->saveDefinition([
+        $create = $this->saveDefinition([
             'title' => 'Assign',
             'steps' => [[
                 'id' => 'a',
@@ -305,7 +304,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
 
     public function testNotificationConfigPersistsAndRoundTrips(): void
     {
-        $create = $this->service->saveDefinition([
+        $create = $this->saveDefinition([
             'title' => 'Notify config',
             'steps' => [[
                 'id' => 'n',
@@ -352,7 +351,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
         $transition->write();
         $transitionId = (int)$transition->ID;
 
-        $this->service->saveDefinition([
+        $this->saveDefinition([
             'id' => $definition->ID,
             'title' => 'Trans preserve',
             'steps' => [
@@ -373,7 +372,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
 
     public function testRemovedStepAndItsTransitionsAreDeleted(): void
     {
-        $create = $this->service->saveDefinition([
+        $create = $this->saveDefinition([
             'title' => 'Removal',
             'steps' => [
                 [
@@ -393,69 +392,22 @@ class WorkflowBuilderServiceTest extends SapphireTest
         $loaded = $this->service->loadDefinition($definitionId);
         // Keep only the first step.
         $loaded['steps'] = [array_merge($loaded['steps'][0], ['branches' => [], 'transitions' => []])];
-        $this->service->saveDefinition($loaded);
+        $this->saveDefinition($loaded);
 
         $this->assertCount(1, WorkflowDefinition::get()->byID($definitionId)->Actions());
         $this->assertSame(0, WorkflowTransition::get()->count(), 'Orphaned transitions must be deleted');
     }
 
-    public function testDefinitionMetadataPersists(): void
-    {
-        $group = Group::create(['Title' => 'Editors']);
-        $group->write();
-
-        $create = $this->service->saveDefinition([
-            'title' => 'Meta',
-            'description' => 'A described workflow',
-            'initialActionButtonText' => 'Submit for review',
-            'remindDays' => 5,
-            'groupIds' => [$group->ID],
-            'steps' => [['id' => 'a', 'title' => 'Review', 'type' => 'approval', 'branches' => []]],
-        ]);
-
-        $definition = WorkflowDefinition::get()->byID($create['id']);
-        $this->assertSame('A described workflow', $definition->Description);
-        $this->assertSame('Submit for review', $definition->InitialActionButtonText);
-        $this->assertSame(5, (int)$definition->RemindDays);
-        $this->assertTrue($definition->Groups()->filter('ID', $group->ID)->exists(), 'definition group assigned');
-    }
-
-    public function testSaveDefinitionWithEmptyTitle(): void
-    {
-        $result = $this->service->saveDefinition([
-            'steps' => [['id' => 'x', 'title' => 'Step', 'type' => 'approval', 'branches' => []]],
-        ]);
-
-        $this->assertSame('Untitled Workflow', WorkflowDefinition::get()->byID($result['id'])->Title);
-    }
-
     public function testSaveDefinitionWithNoSteps(): void
     {
-        $result = $this->service->saveDefinition(['title' => 'Empty', 'steps' => []]);
+        $result = $this->saveDefinition(['title' => 'Empty', 'steps' => []]);
 
-        $this->assertSame('ok', $result['status']);
         $this->assertCount(0, WorkflowDefinition::get()->byID($result['id'])->Actions());
-    }
-
-    public function testSaveDefinitionUpdatesExistingTitle(): void
-    {
-        $create = $this->service->saveDefinition([
-            'title' => 'Original',
-            'steps' => [['id' => 'a', 'title' => 'Review', 'type' => 'approval', 'branches' => []]],
-        ]);
-
-        $this->service->saveDefinition([
-            'id' => $create['id'],
-            'title' => 'Updated Workflow',
-            'steps' => [['id' => 'a', 'title' => 'Review', 'type' => 'approval', 'branches' => []]],
-        ]);
-
-        $this->assertSame('Updated Workflow', WorkflowDefinition::get()->byID($create['id'])->Title);
     }
 
     public function testSaveDefinitionIgnoresInvalidBranchTarget(): void
     {
-        $result = $this->service->saveDefinition([
+        $result = $this->saveDefinition([
             'title' => 'Bad Branch',
             'steps' => [[
                 'id' => 'a',
@@ -476,7 +428,7 @@ class WorkflowBuilderServiceTest extends SapphireTest
 
     public function testLoadDefinitionReturnsTypedSteps(): void
     {
-        $create = $this->service->saveDefinition([
+        $create = $this->saveDefinition([
             'title' => 'Loadable',
             'steps' => [
                 [
@@ -496,5 +448,129 @@ class WorkflowBuilderServiceTest extends SapphireTest
         $this->assertSame('approval', $loaded['steps'][0]['type']);
         $this->assertSame('publish', $loaded['steps'][1]['type']);
         $this->assertArrayHasKey('approve', $loaded['steps'][0]['branches']);
+    }
+
+    public function testEndStepPersistsAsPlainWorkflowActionAndRoundTrips(): void
+    {
+        $result = $this->saveDefinition([
+            'title' => 'Ends',
+            'steps' => [
+                [
+                    'id' => 'r',
+                    'title' => 'Review',
+                    'type' => 'approval',
+                    'transitions' => [
+                        ['title' => 'Approve', 'nextStepId' => 'e'],
+                        ['title' => 'Reject', 'nextStepId' => 'c'],
+                    ],
+                ],
+                ['id' => 'e', 'title' => 'Approved', 'type' => 'end', 'transitions' => []],
+                ['id' => 'c', 'title' => 'Reject changes', 'type' => 'cancel', 'transitions' => []],
+            ],
+        ]);
+
+        $actions = WorkflowDefinition::get()->byID($result['id'])->Actions()->sort('Sort');
+        $this->assertSame(WorkflowAction::class, $actions->find('Title', 'Approved')->ClassName);
+        $this->assertCount(2, $actions->find('Title', 'Review')->Transitions());
+
+        $loaded = $this->service->loadDefinition($result['id']);
+        $this->assertSame('end', $loaded['steps'][1]['type']);
+    }
+
+    public function testRevisionIsEmptyForDefinitionWithoutSteps(): void
+    {
+        $definition = WorkflowDefinition::create(['Title' => 'Empty']);
+        $definition->write();
+
+        $this->assertSame('', $this->service->getRevision($definition));
+        $this->assertTrue($this->service->isCurrentRevision($definition, ''));
+    }
+
+    public function testRevisionIsStableUntilStepsChangeElsewhere(): void
+    {
+        $result = $this->saveDefinition([
+            'title' => 'Revisioned',
+            'steps' => [['id' => 'r', 'title' => 'Review', 'type' => 'approval', 'transitions' => []]],
+        ]);
+        $definition = WorkflowDefinition::get()->byID($result['id']);
+        $revision = $this->service->loadDefinition($result['id'])['revision'];
+
+        $this->assertNotSame('', $revision);
+        $this->assertTrue($this->service->isCurrentRevision($definition, $revision));
+
+        $notify = NotifyUsersWorkflowAction::create(['Title' => 'Notify author', 'Sort' => 2]);
+        $notify->WorkflowDefID = $definition->ID;
+        $notify->write();
+
+        $this->assertFalse($this->service->isCurrentRevision($definition, $revision));
+    }
+
+    public function testRevisionChangesWhenTransitionIsAddedElsewhere(): void
+    {
+        $result = $this->saveDefinition([
+            'title' => 'Revisioned',
+            'steps' => [
+                ['id' => 'r', 'title' => 'Review', 'type' => 'approval', 'transitions' => []],
+                ['id' => 'n', 'title' => 'Notify', 'type' => 'notification', 'transitions' => []],
+            ],
+        ]);
+        $definition = WorkflowDefinition::get()->byID($result['id']);
+        $revision = $this->service->getRevision($definition);
+        $actions = $definition->Actions()->sort('Sort');
+
+        WorkflowTransition::create([
+            'Title' => 'Approve',
+            'ActionID' => $actions->first()->ID,
+            'NextActionID' => $actions->last()->ID,
+        ])->write();
+
+        $this->assertFalse($this->service->isCurrentRevision($definition, $revision));
+    }
+
+    public function testRevisionChangesWhenAssigneesChangeElsewhere(): void
+    {
+        $result = $this->saveDefinition([
+            'title' => 'Assigned',
+            'steps' => [['id' => 'a', 'title' => 'Assign', 'type' => 'assign', 'transitions' => []]],
+        ]);
+        $definition = WorkflowDefinition::get()->byID($result['id']);
+        $revision = $this->service->getRevision($definition);
+        $group = Group::create(['Title' => 'Reviewers']);
+        $group->write();
+
+        $definition->Actions()->first()->Groups()->add($group);
+
+        $this->assertFalse($this->service->isCurrentRevision($definition, $revision));
+    }
+
+    public function testRevisionMismatchesTamperedValue(): void
+    {
+        $result = $this->saveDefinition([
+            'title' => 'Revisioned',
+            'steps' => [['id' => 'r', 'title' => 'Review', 'type' => 'approval', 'transitions' => []]],
+        ]);
+
+        $this->assertFalse($this->service->isCurrentRevision(WorkflowDefinition::get()->byID($result['id']), 'nope'));
+    }
+
+    /**
+     * Save builder steps the way the definition's edit form does, creating
+     * the definition first when the payload names none.
+     *
+     * @param array<string, mixed> $data
+     * @return array{id: int}
+     */
+    private function saveDefinition(array $data): array
+    {
+        $definition = WorkflowDefinition::get()->byID((int)($data['id'] ?? 0));
+
+        if (!$definition instanceof WorkflowDefinition) {
+            $definition = WorkflowDefinition::create(['Title' => $data['title'] ?? 'Untitled']);
+            $definition->write();
+        }
+
+        $this->service->saveSteps($definition, $data['steps'] ?? []);
+
+        return ['id' => (int)$definition->ID];
     }
 }

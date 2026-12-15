@@ -20,7 +20,7 @@ export const WORKFLOW_FORM_FIELD = Object.freeze({
 
 const EDIT_FORM_SELECTOR = 'form.cms-edit-form';
 
-const setFormValue = ($form, name, value) => {
+const setFormFieldValue = ($form, name, value) => {
   let $field = $form.find(`[name="${name}"]`);
 
   if (!$field.length) {
@@ -48,10 +48,45 @@ export default function submitWorkflowAction(button, values = {}) {
     return false;
   }
 
-  Object.entries(values).forEach(([name, value]) => setFormValue($form, name, value));
+  Object.entries(values).forEach(([name, value]) => setFormFieldValue($form, name, value));
   // submitForm calls the form's `ss`-namespaced methods (e.g. validate()), which
   // a plain jQuery object does not expose outside that namespace.
   jQuery('.cms-container').entwine('ss').submitForm($form.entwine('ss'), jQuery(button));
 
   return true;
 }
+
+const findFormField = (element, name) => jQuery(element).closest(EDIT_FORM_SELECTOR).find(`[name="${name}"]`);
+
+/**
+ * Set a field of the CMS edit form that contains `element` without marking
+ * the form as changed.
+ *
+ * @param {Element} element any element inside the edit form
+ * @param {string} name the field's name
+ * @param {string} value
+ * @returns {boolean} false when there is no such field
+ */
+export const setFormValue = (element, name, value) => {
+  const $field = findFormField(element, name);
+  $field.val(value);
+
+  return $field.length > 0;
+};
+
+/**
+ * Set a field of the CMS edit form that contains `element`, and tell the
+ * form's change tracker, so the CMS marks the form as changed and warns
+ * before unsaved changes are lost.
+ *
+ * @param {Element} element any element inside the edit form
+ * @param {string} name the field's name
+ * @param {string} value
+ * @returns {boolean} false when there is no such field
+ */
+export const setTrackedFormValue = (element, name, value) => {
+  const $field = findFormField(element, name);
+  $field.val(value).trigger('change');
+
+  return $field.length > 0;
+};

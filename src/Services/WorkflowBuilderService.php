@@ -6,6 +6,7 @@ namespace Symbiote\AdvancedWorkflow\Services;
 
 use SilverStripe\Core\Injector\Injectable;
 use SilverStripe\Core\Injector\Injector;
+use SilverStripe\ORM\DB;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowAction;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowTransition;
@@ -76,6 +77,8 @@ class WorkflowBuilderService
      */
     private const INTEGER_CONFIG_KEYS = ['publishDelay', 'unpublishDelay'];
 
+    private const REVISION_ALGORITHM = 'sha256';
+
     /**
      * Load a workflow definition and its actions/transitions for the builder UI.
      *
@@ -103,6 +106,7 @@ class WorkflowBuilderService
             'description' => $definition->Description,
             'initialActionButtonText' => $definition->InitialActionButtonText,
             'remindDays' => (int)$definition->RemindDays,
+            'revision' => $this->getRevision($definition),
             'groupIds' => $this->toIntList($definition->Groups()->column('ID')),
             'userIds' => $definitionUserIds,
             'steps' => $steps,
@@ -204,76 +208,87 @@ class WorkflowBuilderService
     }
 
     /**
-     * Save a workflow definition from the builder UI JSON payload.
-     *
-     * @param array<string, mixed> $data
-     * @return array{status: string, id: int}
+     * A fingerprint of the definition's steps and transitions, including their
+     * user and group assignments. The builder sends back the revision it
+     * loaded, so steps changed elsewhere in the meantime (for example through
+     * the Main tab's workflow field) are never overwritten by a stale copy.
      */
-    public function saveDefinition(array $data): array
+    public function getRevision(WorkflowDefinition $definition): string
     {
-        $definition = $this->resolveDefinition($data);
-        $this->applyDefinitionMeta($definition, $data);
+        $parts = [];
 
-        $steps = is_array($data['steps'] ?? null) ? $data['steps'] : [];
+        foreach ($definition->Actions()->sort('ID') as $action) {
+            $parts[] = $this->revisionPart(
+                'action',
+                $action->ID,
+                $action->ClassName,
+                $action->LastEdited,
+                $action->Sort
+            );
 
-        $actionMap = $this->reconcileActions($definition, $steps);
-        $this->reconcileTransitions($steps, $actionMap);
+            if (WorkflowStepType::fromActionClass($action->ClassName)->assignsUsers()) {
+                $parts[] = $this->assigneePart($action->Users()->column('ID'), $action->Groups()->column('ID'));
+            }
 
-        return [
-            'status' => 'ok',
-            'id' => (int)$definition->ID,
-        ];
-    }
-
-    /**
-     * @param array<string, mixed> $data
-     */
-    private function resolveDefinition(array $data): WorkflowDefinition
-    {
-        $definitionId = isset($data['id']) ? (int)$data['id'] : 0;
-
-        if ($definitionId > 0) {
-            $definition = WorkflowDefinition::get()->byID($definitionId);
-
-            if ($definition instanceof WorkflowDefinition && $definition->exists()) {
-                return $definition;
+            foreach ($action->Transitions()->sort('ID') as $transition) {
+                $parts[] = $this->revisionPart(
+                    'transition',
+                    $transition->ID,
+                    $transition->NextActionID,
+                    $transition->LastEdited,
+                    $transition->Type
+                );
+                $parts[] = $this->assigneePart($transition->Users()->column('ID'), $transition->Groups()->column('ID'));
             }
         }
 
-        return WorkflowDefinition::create();
+        if ($parts === []) {
+            return '';
+        }
+
+        return hash(WorkflowBuilderService::REVISION_ALGORITHM, implode('|', $parts));
     }
 
     /**
-     * Set only the definition metadata the payload actually carries, so keys the
-     * builder omits are never clobbered.
-     *
-     * @param array<string, mixed> $data
+     * Whether a revision sent back by the builder still describes the stored steps.
      */
-    private function applyDefinitionMeta(WorkflowDefinition $definition, array $data): void
+    public function isCurrentRevision(WorkflowDefinition $definition, string $revision): bool
     {
-        $definition->Title = (string)($data['title'] ?? $definition->Title ?: 'Untitled Workflow');
+        return hash_equals($this->getRevision($definition), $revision);
+    }
 
-        if (array_key_exists('description', $data)) {
-            $definition->Description = (string)$data['description'];
-        }
+    /**
+     * Save the builder's steps onto a definition. Existing actions and
+     * transitions are reconciled in place; the definition's own fields are
+     * left to the CMS form.
+     *
+     * @param array<int, array<string, mixed>> $steps
+     */
+    public function saveSteps(WorkflowDefinition $definition, array $steps): void
+    {
+        DB::get_conn()->withTransaction(function () use ($definition, $steps): void {
+            $actionMap = $this->reconcileActions($definition, array_values(array_filter($steps, 'is_array')));
+            $this->reconcileTransitions($steps, $actionMap);
+        });
+    }
 
-        if (array_key_exists('initialActionButtonText', $data)) {
-            $definition->InitialActionButtonText = (string)$data['initialActionButtonText'];
-        }
+    private function revisionPart(string $kind, mixed ...$values): string
+    {
+        return $kind . ':' . implode(',', array_map(static fn ($value) => (string)$value, $values));
+    }
 
-        if (array_key_exists('remindDays', $data)) {
-            $definition->RemindDays = (int)$data['remindDays'];
-        }
+    /**
+     * @param array<int, mixed> $userIds
+     * @param array<int, mixed> $groupIds
+     */
+    private function assigneePart(array $userIds, array $groupIds): string
+    {
+        $userIds = $this->toIntList($userIds);
+        $groupIds = $this->toIntList($groupIds);
+        sort($userIds);
+        sort($groupIds);
 
-        $definition->write();
-
-        if (array_key_exists('groupIds', $data) && is_array($data['groupIds'])) {
-            $definition->Groups()->setByIDList($this->toIntList($data['groupIds']));
-        }
-
-        if (array_key_exists('userIds', $data) && is_array($data['userIds'])) {
-            $definition->Users()->setByIDList($this->toIntList($data['userIds']));
-        }
+        return 'users:' . implode(',', $userIds) . ';groups:' . implode(',', $groupIds);
     }
 
     /**
