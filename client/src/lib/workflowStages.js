@@ -61,12 +61,6 @@ const DEFAULT_TITLES = Object.freeze({
   [STEP_TYPES.END]: 'Approved',
 });
 
-// Titles of the steps that tell the author their content was approved.
-const AUTHOR_TITLES = Object.freeze({
-  ASSIGN: 'Assign the author',
-  NOTIFY: 'Notify the author',
-});
-
 // Matches the server's reject/approve title heuristic
 // (WorkflowBuilderService::resolveBranchType).
 const REJECT_TITLE_RE = /(reject|back|change)/i;
@@ -102,6 +96,15 @@ const makeStep = (type, title) => ({
   type,
   config: {},
   transitions: [],
+});
+
+/**
+ * A Notify step with no email body sends nothing, so callers pass the
+ * email to send (subject, body) as its config.
+ */
+const makeNotifyStep = (config = {}) => ({
+  ...makeStep(STEP_TYPES.NOTIFICATION),
+  config: { ...config },
 });
 
 // ------------------------------------------------------------
@@ -303,11 +306,13 @@ const findRejectTargetId = (steps) => {
  * wired internally. When there is no existing rejection path a
  * Cancel step is created too and the approval's Reject points at it.
  *
+ * @param {string} rejectTargetId
+ * @param {Object} notifyConfig config for the Notify step, e.g. its email subject and body
  * @returns {{cluster: Array, cancel: (Object|null), entryId: string, approvalStep: Object}}
  */
-const buildReviewCluster = (rejectTargetId) => {
+const buildReviewCluster = (rejectTargetId, notifyConfig) => {
   const assign = makeStep(STEP_TYPES.ASSIGN);
-  const notify = makeStep(STEP_TYPES.NOTIFICATION);
+  const notify = makeNotifyStep(notifyConfig);
   const approval = makeStep(STEP_TYPES.APPROVAL);
 
   assign.transitions = [makeTransition(TRANSITION_TITLE.NEXT, notify.id)];
@@ -342,9 +347,10 @@ const rejectionInsertIndex = (steps) => {
  *
  * @param {Array} steps
  * @param {{afterStageId?: string, beforeStageId?: string}} at
+ * @param {Object} notifyConfig config for the stage's Notify step (email subject and body)
  * @returns {Array} new steps
  */
-export const insertReviewStage = (steps, at = {}) => {
+export const insertReviewStage = (steps, at = {}, notifyConfig = {}) => {
   const next = cloneSteps(steps);
   const model = buildStages(next);
   const findStage = (id) => model.stages.find((stage) => stage.id === id) || null;
@@ -352,7 +358,7 @@ export const insertReviewStage = (steps, at = {}) => {
   const afterStage = at.afterStageId ? findStage(at.afterStageId) : null;
   const beforeStage = at.beforeStageId ? findStage(at.beforeStageId) : null;
 
-  const { cluster, cancel, entryId, approvalStep } = buildReviewCluster(findRejectTargetId(next));
+  const { cluster, cancel, entryId, approvalStep } = buildReviewCluster(findRejectTargetId(next), notifyConfig);
 
   // Where the previous stage currently flows (so the new gate can take it over).
   let successorId = '';
@@ -471,11 +477,13 @@ const rewireInboundTo = (steps, fromId, toId, exceptIds) => steps.map((step) => 
  * (assign before notify, both before the gate), chained to the step
  * that should follow it.
  */
-const addSupportStep = (steps, stage, supportType) => {
+const addSupportStep = (steps, stage, supportType, notifyConfig) => {
   const laterSupport = stage.support.find((s) => supportOrder(s.type) > supportOrder(supportType));
   const successorId = laterSupport ? laterSupport.id : stage.anchor.id;
 
-  const step = makeStep(supportType);
+  const step = supportType === STEP_TYPES.NOTIFICATION
+    ? makeNotifyStep(notifyConfig)
+    : makeStep(supportType);
   step.transitions = [makeTransition(TRANSITION_TITLE.NEXT, successorId)];
 
   const insertAt = indexOfId(steps, successorId);
@@ -507,9 +515,10 @@ const removeSupportStep = (steps, supportStep) => {
  * @param {string} stageId
  * @param {string} supportType STEP_TYPES.ASSIGN | STEP_TYPES.NOTIFICATION
  * @param {boolean} enabled
+ * @param {Object} notifyConfig config for a Notify step being turned on (email subject and body)
  * @returns {Array} new steps
  */
-export const setSupportEnabled = (steps, stageId, supportType, enabled) => {
+export const setSupportEnabled = (steps, stageId, supportType, enabled, notifyConfig = {}) => {
   const next = cloneSteps(steps);
   const model = buildStages(next);
   const stage = model.stages.find((s) => s.id === stageId);
@@ -521,7 +530,7 @@ export const setSupportEnabled = (steps, stageId, supportType, enabled) => {
   const existing = stage.support.find((s) => s.type === supportType);
 
   if (enabled && !existing) {
-    return addSupportStep(next, stage, supportType);
+    return addSupportStep(next, stage, supportType, notifyConfig);
   }
 
   if (!enabled && existing) {
@@ -581,14 +590,20 @@ export const appendApprovedSteps = (steps, additions) => {
 /**
  * Email the author once their content has passed every stage. Notify steps
  * email whoever the workflow is assigned to, which at that point is the last
- * stage's reviewers, so the author is assigned first.
+ * stage's reviewers, so the author is assigned first. A notify step with no
+ * email body sends nothing, so the email is written out here.
  *
  * @param {Array} steps
+ * @param {{assignTitle: string, notifyTitle: string, emailSubject: string, emailTemplate: string}} copy
  * @returns {Array} new steps
  */
-export const appendAuthorNotification = (steps) => appendApprovedSteps(steps, [
-  { type: STEP_TYPES.ASSIGN, title: AUTHOR_TITLES.ASSIGN, config: { assignInitiator: true } },
-  { type: STEP_TYPES.NOTIFICATION, title: AUTHOR_TITLES.NOTIFY },
+export const appendAuthorNotification = (steps, copy) => appendApprovedSteps(steps, [
+  { type: STEP_TYPES.ASSIGN, title: copy.assignTitle, config: { assignInitiator: true } },
+  {
+    type: STEP_TYPES.NOTIFICATION,
+    title: copy.notifyTitle,
+    config: { emailSubject: copy.emailSubject, emailTemplate: copy.emailTemplate },
+  },
 ]);
 
 /**

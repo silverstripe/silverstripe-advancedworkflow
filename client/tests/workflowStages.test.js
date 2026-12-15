@@ -209,6 +209,36 @@ describe('pure stage operations', () => {
     expect(m.stages[0].support.map((s) => s.type)).toEqual([STEP_TYPES.ASSIGN, STEP_TYPES.NOTIFICATION]);
   });
 
+  it('insertReviewStage writes the given email into the new notify step', () => {
+    const email = { emailSubject: 'Review: $Context.Title', emailTemplate: 'Please review $Context.Title' };
+    const result = insertReviewStage([], {}, email);
+    const notify = result.find((s) => s.type === STEP_TYPES.NOTIFICATION);
+
+    expect(notify.config).toEqual(email);
+  });
+
+  it('insertReviewStage leaves the notify step unconfigured without an email', () => {
+    const notify = insertReviewStage([], {}).find((s) => s.type === STEP_TYPES.NOTIFICATION);
+
+    expect(notify.config).toEqual({});
+  });
+
+  it('turning notify on writes the given email into the new notify step only', () => {
+    const email = { emailSubject: 'Review: $Context.Title', emailTemplate: 'Please review $Context.Title' };
+    const off = setSupportEnabled(exampleSteps(), 'stage-3', STEP_TYPES.NOTIFICATION, false);
+    const on = setSupportEnabled(off, 'stage-3', STEP_TYPES.NOTIFICATION, true, email);
+    const added = on.find((s) => !off.some((o) => o.id === s.id));
+
+    expect(added.type).toBe(STEP_TYPES.NOTIFICATION);
+    expect(added.config).toEqual(email);
+
+    const assignOff = setSupportEnabled(exampleSteps(), 'stage-3', STEP_TYPES.ASSIGN, false);
+    const assignOn = setSupportEnabled(assignOff, 'stage-3', STEP_TYPES.ASSIGN, true, email);
+    const assign = assignOn.find((s) => !assignOff.some((o) => o.id === s.id));
+
+    expect(assign.config).toEqual({});
+  });
+
   it('insertPublishStage appends a publish step wired from the last gate', () => {
     // Drop the trailing approved-path steps so the last stage is the gate.
     const steps = exampleSteps().filter((s) => !['7', '8'].includes(s.id));
@@ -342,13 +372,22 @@ describe('appendAuthorNotification', () => {
       step('2', 'Reject changes', STEP_TYPES.CANCEL),
     ]);
 
-    const next = ensureWorkflowEnds(appendAuthorNotification(steps));
+    const next = ensureWorkflowEnds(appendAuthorNotification(steps, {
+      assignTitle: 'Assign the author',
+      notifyTitle: 'Notify the author',
+      emailSubject: 'Approved: $Context.Title',
+      emailTemplate: 'Your changes were approved.',
+    }));
     const [assign, notify] = buildStages(next).approvedOutcome;
 
     expect(assign.type).toBe(STEP_TYPES.ASSIGN);
+    expect(assign.title).toBe('Assign the author');
     expect(assign.config.assignInitiator).toBe(true);
     expect(assign.transitions[0].nextStepId).toBe(notify.id);
     expect(notify.type).toBe(STEP_TYPES.NOTIFICATION);
+    // Notify steps without an email body send nothing.
+    expect(notify.config.emailTemplate).toBe('Your changes were approved.');
+    expect(notify.config.emailSubject).toBe('Approved: $Context.Title');
   });
 });
 

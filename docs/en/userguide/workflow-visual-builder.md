@@ -34,6 +34,10 @@ content moves on to the next stage. Rejected content follows the rejection path.
 - To email the author once the last stage approves their content, select *Add "email the author when approved"*. This
   adds a step that assigns the workflow to the author, followed by a notification email.
 
+Notification emails the builder adds come with a subject and message already written: reviewers are told the content
+is waiting for their review, and the author is told it has been approved. Both include a link to the content in the
+CMS. Select the notification step to change the wording. A notification step with an empty message sends no email.
+
 When nothing follows a stage, its approval reads "If approved → End of workflow": approving the content at that stage
 finishes the workflow as approved. Where an approval leads to the first step of another stage, the builder names the
 stage, for example "Stage 2: Assign reviewers".

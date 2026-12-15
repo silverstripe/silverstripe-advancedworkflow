@@ -173,18 +173,36 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
 
   const applyOp = (nextSteps) => setSteps(nextSteps);
 
+  const reviewerEmail = {
+    emailSubject: i18n._t('WorkflowBuilder.REVIEWER_EMAIL_SUBJECT', 'Review requested: $Context.Title'),
+    emailTemplate: i18n._t(
+      'WorkflowBuilder.REVIEWER_EMAIL_BODY',
+      'Hi $Assignee.Name, "$Context.Title" is waiting for your review. '
+        + 'You can review it in the CMS: $Context.CMSLink'
+    ),
+  };
+
   const addReviewStageAtEnd = () => {
     const last = model.stages[model.stages.length - 1];
-    applyOp(insertReviewStage(steps, { afterStageId: last ? last.id : undefined }));
+    applyOp(insertReviewStage(steps, { afterStageId: last ? last.id : undefined }, reviewerEmail));
   };
 
   const insertReviewBetween = (afterStageId, beforeStageId) => {
-    applyOp(insertReviewStage(steps, { afterStageId, beforeStageId }));
+    applyOp(insertReviewStage(steps, { afterStageId, beforeStageId }, reviewerEmail));
   };
 
   const addPublishStage = () => applyOp(insertPublishStage(steps, {}));
 
-  const addAuthorNotification = () => applyOp(appendAuthorNotification(steps));
+  const addAuthorNotification = () => applyOp(appendAuthorNotification(steps, {
+    assignTitle: i18n._t('WorkflowBuilder.AUTHOR_ASSIGN_TITLE', 'Assign the author'),
+    notifyTitle: i18n._t('WorkflowBuilder.AUTHOR_NOTIFY_TITLE', 'Notify the author'),
+    emailSubject: i18n._t('WorkflowBuilder.AUTHOR_EMAIL_SUBJECT', 'Approved: $Context.Title'),
+    emailTemplate: i18n._t(
+      'WorkflowBuilder.AUTHOR_EMAIL_BODY',
+      'Hi $Assignee.Name, your changes to "$Context.Title" have been approved. '
+        + 'You can find the page in the CMS: $Context.CMSLink'
+    ),
+  }));
 
   const removeStage = (stageId) => {
     const stage = model.stages.find((s) => s.id === stageId);
@@ -194,7 +212,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
     if (removedIds.includes(selectedId)) setSelectedId(null);
   };
 
-  const addSupport = (stageId, type) => applyOp(setSupportEnabled(steps, stageId, type, true));
+  const addSupport = (stageId, type) => applyOp(setSupportEnabled(steps, stageId, type, true, reviewerEmail));
   const removeSupport = (stageId, type) => applyOp(setSupportEnabled(steps, stageId, type, false));
 
   const addAdvancedStep = (type) => {
