@@ -141,6 +141,7 @@ $wf-transition-normal: 0.25s ease;
     justify-content: center;
     min-width: 0;
     overflow: hidden;
+    container-type: inline-size;
   }
 
   &__right {
@@ -239,6 +240,24 @@ $wf-transition-normal: 0.25s ease;
 
     .workflow-tracker__connector {
       width: rem(16);
+    }
+  }
+
+  // Without room for every label, only the step that matters now (current,
+  // rejected or the outcome) keeps one on screen; the rest stay available
+  // to screen readers and as the dots' tooltips.
+  @container (width < 40rem) {
+    &--full .workflow-tracker__step:not(
+      .workflow-tracker__step--active,
+      .workflow-tracker__step--rejected,
+      :last-child
+    ) .workflow-tracker__label {
+      position: absolute;
+      overflow: hidden;
+      width: rem(1);
+      height: rem(1);
+      clip-path: inset(50%);
+      white-space: nowrap;
     }
   }
 
