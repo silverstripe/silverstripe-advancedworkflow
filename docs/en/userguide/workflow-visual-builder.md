@@ -12,12 +12,12 @@ You need the "Create workflow" permission to use the visual builder. See
 ## Opening the visual builder
 
 1. Select *Workflows* in the left-hand navigation menu.
-1. Select the workflow you want to change, or create a new one.
+1. Select the workflow you want to change, or create a new one. You can build a new workflow before saving it for the
+   first time.
 1. Select the *Visual builder* tab.
 
 While the workflow loads, the builder shows "Loading workflow…". If it can't be loaded, the builder shows a message
-explaining why (for example, that you don't have permission to edit the workflow) and a *Try again* button. You can't
-save the workflow until it has loaded.
+explaining why (for example, that you don't have permission to edit the workflow) and a *Try again* button.
 
 ## Review stages
 
@@ -31,6 +31,12 @@ content moves on to the next stage. Rejected content follows the rejection path.
 - To add another stage, select *Add a review stage*. You can also add a stage between two existing stages.
 - To remove a stage and its steps, use the remove button on the stage card.
 - To publish content automatically once the last stage approves it, select *Add "publish when approved"*.
+- To email the author once the last stage approves their content, select *Add "email the author when approved"*. This
+  adds a step that assigns the workflow to the author, followed by a notification email.
+
+When nothing follows a stage, its approval reads "If approved → End of workflow": approving the content at that stage
+finishes the workflow as approved. Where an approval leads to the first step of another stage, the builder names the
+stage, for example "Stage 2: Assign reviewers".
 
 ### Adding optional steps to a stage
 
@@ -64,10 +70,14 @@ than from the step's settings.
 
 ## Saving
 
-Select *Save Workflow* to save your changes. The builder shows "Saved" when the workflow has been saved, or
-"Failed to save" if something went wrong.
+Select the workflow's *Save* button to save your changes in the visual builder along with the rest of the workflow.
+Like any other unsaved change, the CMS warns you if you try to leave the workflow before saving them.
 
 The visual builder and the *Main* tab edit the same workflow. After you save, the *Actions* and *Transitions* lists on
 the *Main* tab show your changes, and changes made on the *Main* tab appear in the visual builder the next time it
 loads. Steps that were set up on the *Main* tab, including custom steps added by your developers, keep their own type
 and settings when you save in the visual builder.
+
+If the workflow's steps were changed somewhere else after the visual builder loaded them, for example on the *Main*
+tab, your builder changes are not saved, so they can't overwrite those changes. Reload the workflow and make your
+changes again.

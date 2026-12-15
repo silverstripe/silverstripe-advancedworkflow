@@ -10,8 +10,17 @@ icon: stream
 
 Every workflow definition has a "Visual builder" tab. It shows the definition as a series of review
 stages, and lets you add and remove stages, choose who is assigned to them, and edit each step's
-settings. Saving the builder updates the same actions and transitions that the "Main" tab lists, so
-both views can be used side by side.
+settings. It updates the same actions and transitions that the "Main" tab lists, so both views can
+be used side by side.
+
+The builder has no save of its own. It writes its steps, with a revision of the steps it loaded, into
+the `VisualBuilderState` field of the definition's edit form, so the form's Save button saves them
+(`WorkflowDefinitionBuilderExtension`). If the stored steps no longer match that revision, the save
+fails validation rather than overwrite steps changed elsewhere.
+
+An approval step waits only while it has more than one transition: the engine follows a lone
+transition automatically. So when nothing follows a stage, the builder points its approval at an end
+step, a plain `WorkflowAction` with no transitions, which completes the workflow as approved.
 
 Saving keeps each action's class unless its step type was changed in the builder, so plain
 `WorkflowAction` records and project-specific action subclasses keep their own logic and data.
@@ -43,7 +52,8 @@ The panel's buttons submit the edit form, so unsaved changes are saved before a 
 moves to its next step.
 
 Workflow history, comments and assignees are only included for users who can view the workflow
-instance (`WorkflowInstance::canView()`). Other users who can view the record only see its status.
+instance (`WorkflowInstance::canView()`), and for the member who started it. Other users who can view
+the record only see its status.
 
 ## Workflow outcomes
 
@@ -61,4 +71,4 @@ completed before these fields existed have no recorded outcome, so they do not c
 
 `WorkflowBuilderController` is an `AdminController` at `admin/workflow-ui`. Its endpoint URLs reach
 the client through the admin client config (`getClientConfig()`), so they follow the site's base
-URL and admin route. Saving a workflow requires a POST with the CMS security token.
+URL and admin route. All of its endpoints are read-only.

@@ -39,17 +39,19 @@ The panel shows where the page is in its workflow:
 - **In Progress**: the workflow is moving to its next step.
 - **Awaiting approval**: the workflow is waiting for someone to approve or reject the page.
 - **Complete**: the workflow approved the page, and it is ready to publish.
-- **Rejected**: someone rejected the changes.
+- **Rejected**: someone rejected the changes. The tracker marks the stage that rejected them.
+- **Needs a new approval**: the page, or content that belongs to it, changed after it was approved.
 - **Published**: the approved changes have been published.
 
 The step tracker shows each stage of the workflow, with completed stages, the current stage and the stages still to
-come. The panel also shows who the workflow is assigned to.
+come. If the panel is narrow, only the current stage is labelled; point at a step to see its name. While the workflow
+is running, the panel also shows who it is assigned to.
 
 ![The workflow status panel once the workflow is complete](_images/advancedworkflow-status-panel-complete.png)
 
 ### Starting, approving and rejecting
 
-- To request approval, select the button in the panel, for example "Apply for approval".
+- To request approval, select *Submit for review* in the panel, or the button text your workflow sets.
 - To approve or reject, select the matching button in the panel. Rejection buttons are shown in red.
 - To add a comment, select *Comment* before you select a button. Comments are optional and become part of the
   page's workflow history.
@@ -60,7 +62,8 @@ Any unsaved changes to the page are saved before the workflow moves on.
 
 Select *View Details* to see who the workflow is assigned to, its progress, the latest feedback and recent activity.
 *View Details* is only shown to users who can view the workflow, such as the people assigned to it and the person who
-started it.
+started it, so authors can read why their changes were rejected. A step appears in the activity once someone has acted
+on it.
 
 ![The workflow details drawer](_images/advancedworkflow-status-panel-details.png)
 
