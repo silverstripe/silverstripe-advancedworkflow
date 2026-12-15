@@ -6,7 +6,7 @@
     "Workflow.EMBARGOMESSAGETIME": "Saved drafts of this page will auto publish today at <a>%s</a>",
     "Workflow.ProcessError": "Could not process workflow",
     "WorkflowBuilder.ADD_ADVANCED_STEP": "Add an advanced step",
-    "WorkflowBuilder.ADD_APPROVED_NOTIFICATION": "Add “notify when approved”",
+    "WorkflowBuilder.ADD_AUTHOR_NOTIFICATION": "Add “email the author when approved”",
     "WorkflowBuilder.ADD_FIRST_STAGE": "Add your first review stage",
     "WorkflowBuilder.ADD_MORE": "Add more…",
     "WorkflowBuilder.ADD_PUBLISH_STAGE": "Add “publish when approved”",

@@ -8,7 +8,8 @@ import {
   insertPublishStage,
   removeStage,
   setSupportEnabled,
-  appendApprovedStep,
+  appendApprovedSteps,
+  appendAuthorNotification,
   ensureWorkflowEnds,
 } from '../src/lib/workflowStages';
 
@@ -294,25 +295,27 @@ describe('workflow ends', () => {
   });
 });
 
-describe('appendApprovedStep', () => {
-  it('runs a notification after the final approval instead of ending there', () => {
+describe('appendApprovedSteps', () => {
+  const notify = [{ type: STEP_TYPES.NOTIFICATION }];
+
+  it('runs steps after the final approval instead of ending there', () => {
     const steps = ensureWorkflowEnds([
       step('1', 'Review', STEP_TYPES.APPROVAL, [tx('t1', 'Reject', '2')]),
       step('2', 'Reject changes', STEP_TYPES.CANCEL),
     ]);
 
-    const next = ensureWorkflowEnds(appendApprovedStep(steps, STEP_TYPES.NOTIFICATION));
+    const next = ensureWorkflowEnds(appendApprovedSteps(steps, notify));
     const m = buildStages(next);
-    const notify = next.find((s) => s.type === STEP_TYPES.NOTIFICATION);
+    const added = next.find((s) => s.type === STEP_TYPES.NOTIFICATION);
 
-    expect(m.stages[0].approveTargetId).toBe(notify.id);
-    expect(m.approvedOutcome.map((s) => s.id)).toEqual([notify.id]);
-    expect(notify.transitions).toEqual([]);
+    expect(m.stages[0].approveTargetId).toBe(added.id);
+    expect(m.approvedOutcome.map((s) => s.id)).toEqual([added.id]);
+    expect(added.transitions).toEqual([]);
     expect(next.find((s) => s.type === STEP_TYPES.END)).toBeUndefined();
   });
 
   it('adds after the steps that already run on approval', () => {
-    const next = appendApprovedStep(exampleSteps(), STEP_TYPES.NOTIFICATION);
+    const next = appendApprovedSteps(exampleSteps(), notify);
     const added = next.find((s) => !exampleSteps().some((e) => e.id === s.id));
 
     expect(next.find((s) => s.id === '8').transitions[0].nextStepId).toBe(added.id);
@@ -320,7 +323,7 @@ describe('appendApprovedStep', () => {
   });
 
   it('keeps existing transition ids on the step it follows', () => {
-    const next = appendApprovedStep(exampleSteps(), STEP_TYPES.NOTIFICATION);
+    const next = appendApprovedSteps(exampleSteps(), notify);
 
     expect(next.find((s) => s.id === '6').transitions.map((t) => t.id)).toEqual(['t7', 't8']);
   });
@@ -328,7 +331,24 @@ describe('appendApprovedStep', () => {
   it('does nothing without a stage', () => {
     const steps = [step('1', 'Notify', STEP_TYPES.NOTIFICATION)];
 
-    expect(appendApprovedStep(steps, STEP_TYPES.NOTIFICATION)).toEqual(steps);
+    expect(appendApprovedSteps(steps, notify)).toEqual(steps);
+  });
+});
+
+describe('appendAuthorNotification', () => {
+  it('assigns the author before emailing them', () => {
+    const steps = ensureWorkflowEnds([
+      step('1', 'Review', STEP_TYPES.APPROVAL, [tx('t1', 'Reject', '2')]),
+      step('2', 'Reject changes', STEP_TYPES.CANCEL),
+    ]);
+
+    const next = ensureWorkflowEnds(appendAuthorNotification(steps));
+    const [assign, notify] = buildStages(next).approvedOutcome;
+
+    expect(assign.type).toBe(STEP_TYPES.ASSIGN);
+    expect(assign.config.assignInitiator).toBe(true);
+    expect(assign.transitions[0].nextStepId).toBe(notify.id);
+    expect(notify.type).toBe(STEP_TYPES.NOTIFICATION);
   });
 });
 

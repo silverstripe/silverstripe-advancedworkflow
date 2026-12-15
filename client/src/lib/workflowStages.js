@@ -61,6 +61,12 @@ const DEFAULT_TITLES = Object.freeze({
   [STEP_TYPES.END]: 'Approved',
 });
 
+// Titles of the steps that tell the author their content was approved.
+const AUTHOR_TITLES = Object.freeze({
+  ASSIGN: 'Assign the author',
+  NOTIFY: 'Notify the author',
+});
+
 // Matches the server's reject/approve title heuristic
 // (WorkflowBuilderService::resolveBranchType).
 const REJECT_TITLE_RE = /(reject|back|change)/i;
@@ -526,20 +532,20 @@ export const setSupportEnabled = (steps, stageId, supportType, enabled) => {
 };
 
 /**
- * Add a step that runs once the content has passed every stage, for
- * example notifying the author. It goes after the last stage and any
- * steps already running on approval, and leads to whatever those led to.
+ * Add steps that run once the content has passed every stage. They go
+ * after the last stage and any steps already running on approval, chained
+ * in the order given, and the last leads to whatever those led to.
  *
  * @param {Array} steps
- * @param {string} type A support type, e.g. STEP_TYPES.NOTIFICATION
+ * @param {Array<{type: string, title?: string, config?: Object}>} additions
  * @returns {Array} new steps
  */
-export const appendApprovedStep = (steps, type) => {
+export const appendApprovedSteps = (steps, additions) => {
   const next = cloneSteps(steps);
   const model = buildStages(next);
   const lastStage = model.stages[model.stages.length - 1];
 
-  if (!lastStage) {
+  if (!lastStage || additions.length === 0) {
     return next;
   }
 
@@ -560,16 +566,30 @@ export const appendApprovedStep = (steps, type) => {
   }
 
   const forward = approveTransition(tail);
-  const endIds = collectEndIds(next);
-  const successorId = forward && !endIds.has(forward.nextStepId) ? forward.nextStepId : '';
+  const successorId = forward && !collectEndIds(next).has(forward.nextStepId) ? forward.nextStepId : '';
+  const added = additions.map(({ type, title, config }) => ({ ...makeStep(type, title), config: { ...(config || {}) } }));
 
-  const added = makeStep(type);
-  setForwardTarget(added, successorId);
-  setForwardTarget(tail, added.id);
-  next.splice(indexOfId(next, tail.id) + 1, 0, added);
+  added.forEach((step, index) => {
+    setForwardTarget(step, index < added.length - 1 ? added[index + 1].id : successorId);
+  });
+  setForwardTarget(tail, added[0].id);
+  next.splice(indexOfId(next, tail.id) + 1, 0, ...added);
 
   return next;
 };
+
+/**
+ * Email the author once their content has passed every stage. Notify steps
+ * email whoever the workflow is assigned to, which at that point is the last
+ * stage's reviewers, so the author is assigned first.
+ *
+ * @param {Array} steps
+ * @returns {Array} new steps
+ */
+export const appendAuthorNotification = (steps) => appendApprovedSteps(steps, [
+  { type: STEP_TYPES.ASSIGN, title: AUTHOR_TITLES.ASSIGN, config: { assignInitiator: true } },
+  { type: STEP_TYPES.NOTIFICATION, title: AUTHOR_TITLES.NOTIFY },
+]);
 
 /**
  * Make the step list safe to save:

@@ -13,7 +13,7 @@ import {
   insertPublishStage,
   removeStage as removeStageOp,
   setSupportEnabled,
-  appendApprovedStep,
+  appendAuthorNotification,
   ensureWorkflowEnds,
   entryStepId,
 } from '../lib/workflowStages';
@@ -184,7 +184,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
 
   const addPublishStage = () => applyOp(insertPublishStage(steps, {}));
 
-  const addApprovedNotification = () => applyOp(appendApprovedStep(steps, STEP_TYPES.NOTIFICATION));
+  const addAuthorNotification = () => applyOp(appendAuthorNotification(steps));
 
   const removeStage = (stageId) => {
     const stage = model.stages.find((s) => s.id === stageId);
@@ -594,8 +594,8 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
                   </button>
                 )}
                 {model.stages.length > 0 && (
-                  <button type="button" className="wf-builder__btn" onClick={addApprovedNotification}>
-                    <Icon name="notification" /> {i18n._t('WorkflowBuilder.ADD_APPROVED_NOTIFICATION', 'Add “notify when approved”')}
+                  <button type="button" className="wf-builder__btn" onClick={addAuthorNotification}>
+                    <Icon name="notification" /> {i18n._t('WorkflowBuilder.ADD_AUTHOR_NOTIFICATION', 'Add “email the author when approved”')}
                   </button>
                 )}
               </div>
