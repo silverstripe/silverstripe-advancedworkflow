@@ -134,12 +134,13 @@ $wf-transition-normal: 0.25s ease;
     color: $cms-text-light;
   }
 
+  // Shrinks (labels truncate) rather than pushing the tracker onto a line of its own.
   &__center {
     display: flex;
-    flex: 1;
+    flex: 1 1 0;
     justify-content: center;
     min-width: 0;
-    overflow-x: auto;
+    overflow: hidden;
   }
 
   &__right {
@@ -218,9 +219,9 @@ $wf-transition-normal: 0.25s ease;
 // ------------------------------------------------------------
 .workflow-tracker {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  row-gap: rem(4);
+  min-width: 0;
 
   &--full {
     .workflow-tracker__step {
@@ -230,7 +231,7 @@ $wf-transition-normal: 0.25s ease;
 
     .workflow-tracker__label {
       overflow: hidden;
-      width: fit-content;
+      min-width: 0;
       max-width: rem(200);
       text-overflow: ellipsis;
       white-space: nowrap;

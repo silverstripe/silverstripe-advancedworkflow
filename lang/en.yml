@@ -216,6 +216,8 @@ en:
     has_one_WorkflowDefinition: 'Workflow definition'
     many_many_AdditionalWorkflowDefinitions: 'Additional workflow definitions'
   Symbiote\AdvancedWorkflow\Extensions\WorkflowDefinitionBuilderExtension:
+    INVALID_STATE: 'The visual builder''s changes could not be read, so they were not saved. Reload the page and try again.'
+    STALE_STEPS: 'The workflow''s steps were changed elsewhere after the visual builder loaded them, so the builder''s changes were not saved. Reload the page to see the current steps.'
     TAB_TITLE: 'Visual builder'
   Symbiote\AdvancedWorkflow\Extensions\WorkflowEmbargoExpiryExtension:
     db_AllowEmbargoedEditing: 'Allow embargoed editing'
@@ -229,10 +231,15 @@ en:
     Export: Export
   Symbiote\AdvancedWorkflow\Services\WorkflowStatusService:
     APPROVED: Approved
+    CHANGED_SINCE_APPROVAL: 'Changed since approval'
+    NUMBERED_STEP: '{title} ({number})'
+    PROCESSING: Processing
     PUBLISHED: Published
     READY_TO_PUBLISH: 'Approved — Ready to publish'
     REJECTED: Rejected
     SUBMITTED: Submitted
+    SUBMIT_FOR_REVIEW: 'Submit for review'
+    SUBMIT_FOR_REVIEW_WITH: 'Submit for review: {title}'
   UnpublishItemWorkflowAction:
     DELAYUNPUBDAYSAFTER: ' days'
     DELAYUNPUBDAYSBEFORE: 'Delay unpublishing by '

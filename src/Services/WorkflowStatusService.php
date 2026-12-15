@@ -10,6 +10,7 @@ use SilverStripe\Core\Injector\Injector;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\Security\Group;
 use SilverStripe\Security\Member;
+use SilverStripe\Security\Security;
 use SilverStripe\Versioned\Versioned;
 use Symbiote\AdvancedWorkflow\Actions\CancelWorkflowAction;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowAction;
@@ -30,6 +31,18 @@ class WorkflowStatusService
 
     private const HISTORY_LIMIT = 10;
 
+    private const PHASE_COMPLETED = 'completed';
+
+    private const PHASE_ACTIVE = 'active';
+
+    private const PHASE_PENDING = 'pending';
+
+    private const PHASE_REJECTED = 'rejected';
+
+    private const DECISION_APPROVED = 'approved';
+
+    private const DECISION_REJECTED = 'rejected';
+
     /**
      * Retrieve the full workflow status payload for a given target record.
      *
@@ -43,93 +56,153 @@ class WorkflowStatusService
             return null;
         }
 
-        $currentAction = $instance->CurrentAction();
         $definition = $instance->Definition();
 
         if (!$definition instanceof WorkflowDefinition || !$definition->exists()) {
             return null;
         }
 
+        $currentAction = $instance->CurrentAction();
+        $state = $this->resolveState($instance, $targetId, $targetClass);
+        $decisions = $this->getDecisions($instance, $definition);
+        $phases = $this->buildPhases(
+            $definition->Actions()->sort('Sort'),
+            $currentAction,
+            $decisions,
+            $state
+        );
+
+        // Only show transitions if the current user has access to act on this workflow
+        $transitions = ['next' => [], 'back' => []];
+
+        if (!$state['isFinished'] && $instance->canEdit()) {
+            $transitions = $this->classifyTransitions($currentAction, $instance);
+        }
+
+        // History, comments and assignees belong to the workflow, not the
+        // record, so viewing the record alone does not reveal them.
+        $canViewDetails = $this->canViewDetails($instance);
+        $history = $canViewDetails ? $this->getHistory($instance, $decisions) : [];
+        $target = $state['isFinished'] ? $this->findDraftRecord($targetId, $targetClass) : null;
+
+        return [
+            'instanceId' => $instance->ID,
+            'workflowStatus' => $instance->WorkflowStatus,
+            'isRejected' => $state['isRejected'],
+            'isPublished' => $state['isPublished'],
+            'isChangedSinceApproval' => $state['isChangedSinceApproval'],
+            'current' => $this->getCurrentTitle($state, $currentAction),
+            'canViewDetails' => $canViewDetails,
+            'assignedTo' => $canViewDetails && !$state['isFinished'] ? $this->getAssignedUserName($instance) : null,
+            'steps' => $phases['items'],
+            'currentIndex' => $phases['currentIndex'],
+            'nextTransitions' => $transitions['next'],
+            'backTransitions' => $transitions['back'],
+            'allowCommenting' => $this->allowsCommenting($currentAction, $transitions, $state['isFinished']),
+            'latestComment' => $this->findLatestComment($history),
+            'history' => $history,
+            'availableWorkflows' => $target instanceof DataObject ? $this->getStartableWorkflows($target) : [],
+        ];
+    }
+
+    /**
+     * How the workflow stands for the editor. A finished workflow that
+     * approved content which has since been edited no longer covers it, so it
+     * is reported as changed rather than ready to publish or published.
+     *
+     * @return array{isFinished: bool, isRejected: bool, isPublished: bool, isChangedSinceApproval: bool}
+     */
+    private function resolveState(WorkflowInstance $instance, int $targetId, string $targetClass): array
+    {
         $isFinished = in_array(
             $instance->WorkflowStatus,
             [WorkflowInstance::STATUS_COMPLETE, WorkflowInstance::STATUS_CANCELLED],
             true
         );
-        $executedActionIds = $this->getExecutedActionIds($instance);
-        $outcome = Injector::inst()->get(WorkflowApprovalService::class)->getOutcome($instance);
-        $isRejected = $isFinished && $outcome === WorkflowOutcome::Rejected;
-        $isPublished = $isFinished
-            && !$isRejected
-            && $this->wasPublishedAfterWorkflow($targetId, $targetClass, $instance);
-
-        $actions = $definition->Actions()->sort('Sort');
-        $phases = $this->buildPhases($actions, $currentAction, $executedActionIds, $isFinished, $isRejected);
-
-        // Only show transitions if the current user has access to act on this workflow
-        $transitions = ['next' => [], 'back' => []];
-
-        if (!$isFinished && $instance->canEdit()) {
-            $transitions = $this->classifyTransitions($currentAction, $instance);
-        }
-
-        $currentTitle = null;
-        if ($isRejected) {
-            $currentTitle = _t(__CLASS__ . '.REJECTED', 'Rejected');
-        } elseif ($isFinished && $isPublished) {
-            $currentTitle = _t(__CLASS__ . '.PUBLISHED', 'Published');
-        } elseif ($isFinished && !$isRejected) {
-            $currentTitle = _t(__CLASS__ . '.READY_TO_PUBLISH', 'Approved — Ready to publish');
-        } elseif ($currentAction instanceof WorkflowActionInstance && $currentAction->exists()) {
-            $currentTitle = $this->getPhaseLabel($currentAction);
-        }
-
-        // Check if current action allows commenting — only if user has available transitions
-        $allowCommenting = false;
-        $hasTransitions = !empty($transitions['next']) || !empty($transitions['back']);
-
-        if (!$isFinished
-            && $hasTransitions
-            && $currentAction instanceof WorkflowActionInstance
-            && $currentAction->exists()
-        ) {
-            $baseAction = $currentAction->BaseAction();
-
-            if ($baseAction instanceof WorkflowAction && $baseAction->exists()) {
-                $allowCommenting = (bool)$baseAction->AllowCommenting;
-            }
-        }
-
-        // History, comments and assignees belong to the workflow, not the
-        // record, so viewing the record alone does not reveal them.
-        $canViewDetails = (bool)$instance->canView();
-        $history = $canViewDetails ? $this->getHistory($instance) : [];
-
-        // When workflow is finished, provide option to start a new one
-        $availableWorkflows = [];
-
-        $target = $isFinished ? $this->findDraftRecord($targetId, $targetClass) : null;
-
-        if ($target instanceof DataObject) {
-            $availableWorkflows = $this->getStartableWorkflows($target);
-        }
+        $approvalService = Injector::inst()->get(WorkflowApprovalService::class);
+        $isRejected = $isFinished && $approvalService->getOutcome($instance) === WorkflowOutcome::Rejected;
+        $isApproved = $isFinished && !$isRejected;
+        $record = $isApproved ? $this->findDraftRecord($targetId, $targetClass) : null;
+        $isChangedSinceApproval = $record instanceof DataObject && !$approvalService->isCurrentContentApproved($record);
 
         return [
-            'instanceId' => $instance->ID,
-            'workflowStatus' => $instance->WorkflowStatus,
+            'isFinished' => $isFinished,
             'isRejected' => $isRejected,
-            'isPublished' => $isPublished,
-            'current' => $currentTitle,
-            'canViewDetails' => $canViewDetails,
-            'assignedTo' => $canViewDetails ? $this->getAssignedUserName($instance) : null,
-            'steps' => $phases['items'],
-            'currentIndex' => $phases['currentIndex'],
-            'nextTransitions' => $transitions['next'],
-            'backTransitions' => $transitions['back'],
-            'allowCommenting' => $allowCommenting,
-            'latestComment' => $this->findLatestComment($history),
-            'history' => $history,
-            'availableWorkflows' => $availableWorkflows,
+            'isChangedSinceApproval' => $isChangedSinceApproval,
+            'isPublished' => $isApproved
+                && !$isChangedSinceApproval
+                && $this->wasPublishedAfterWorkflow($targetId, $targetClass, $instance),
         ];
+    }
+
+    /**
+     * @param array{isFinished: bool, isRejected: bool, isPublished: bool, isChangedSinceApproval: bool} $state
+     */
+    private function getCurrentTitle(array $state, ?WorkflowActionInstance $currentAction): ?string
+    {
+        if ($state['isRejected']) {
+            return _t(__CLASS__ . '.REJECTED', 'Rejected');
+        }
+
+        if ($state['isChangedSinceApproval']) {
+            return _t(__CLASS__ . '.CHANGED_SINCE_APPROVAL', 'Changed since approval');
+        }
+
+        if ($state['isPublished']) {
+            return _t(__CLASS__ . '.PUBLISHED', 'Published');
+        }
+
+        if ($state['isFinished']) {
+            return _t(__CLASS__ . '.READY_TO_PUBLISH', 'Approved — Ready to publish');
+        }
+
+        if ($currentAction instanceof WorkflowActionInstance && $currentAction->exists()) {
+            return $this->getPhaseLabel($currentAction);
+        }
+
+        return null;
+    }
+
+    /**
+     * Commenting is offered only on a running step that allows it, to a user
+     * who can act on it.
+     *
+     * @param array{next: array<int, mixed>, back: array<int, mixed>} $transitions
+     */
+    private function allowsCommenting(
+        ?WorkflowActionInstance $currentAction,
+        array $transitions,
+        bool $isFinished
+    ): bool {
+        if ($isFinished || ($transitions['next'] === [] && $transitions['back'] === [])) {
+            return false;
+        }
+
+        if (!$currentAction instanceof WorkflowActionInstance || !$currentAction->exists()) {
+            return false;
+        }
+
+        $baseAction = $currentAction->BaseAction();
+
+        return $baseAction instanceof WorkflowAction && $baseAction->exists() && (bool)$baseAction->AllowCommenting;
+    }
+
+    /**
+     * Whoever may view the workflow sees its details, and so does the person
+     * who started it: an author needs to read why their content was rejected
+     * even though they are not one of its reviewers.
+     */
+    private function canViewDetails(WorkflowInstance $instance): bool
+    {
+        if ($instance->canView()) {
+            return true;
+        }
+
+        $member = Security::getCurrentUser();
+
+        return $member instanceof Member
+            && $member->exists()
+            && (int)$instance->InitiatorID === (int)$member->ID;
     }
 
     /**
@@ -270,23 +343,44 @@ class WorkflowStatusService
             return [];
         }
 
+        $definitions = array_filter(
+            $workflowService->getDefinitionsFor($record) ?: [],
+            static fn (WorkflowDefinition $definition): bool => (bool)$definition->getInitialAction()
+        );
         $available = [];
 
-        foreach ($workflowService->getDefinitionsFor($record) ?: [] as $definition) {
-            $initialAction = $definition->getInitialAction();
-
-            if (!$initialAction) {
-                continue;
-            }
-
+        foreach ($definitions as $definition) {
             $available[] = [
                 'id' => (int)$definition->ID,
-                // Matches the label of the edit form's start-workflow action.
-                'title' => $definition->InitialActionButtonText ?: $initialAction->Title,
+                'title' => $this->getStartLabel($definition, count($definitions) > 1),
             ];
         }
 
         return $available;
+    }
+
+    /**
+     * The definition's own start button text, or a plain "Submit for review".
+     * The first step's title is not used: it names what the workflow does
+     * first (often "Assign reviewers"), not what the author is asking for.
+     */
+    private function getStartLabel(WorkflowDefinition $definition, bool $needsDefinitionName): string
+    {
+        $buttonText = trim((string)$definition->InitialActionButtonText);
+
+        if ($buttonText !== '') {
+            return $buttonText;
+        }
+
+        if ($needsDefinitionName) {
+            return _t(
+                __CLASS__ . '.SUBMIT_FOR_REVIEW_WITH',
+                'Submit for review: {title}',
+                ['title' => $definition->Title]
+            );
+        }
+
+        return _t(__CLASS__ . '.SUBMIT_FOR_REVIEW', 'Submit for review');
     }
 
     /**
@@ -342,18 +436,22 @@ class WorkflowStatusService
     /**
      * Build editor-facing phases from the raw workflow actions.
      * Filters out internal automation steps and shows only meaningful phases:
-     * Submitted → [Approval steps] → Published/Rejected
+     * Submitted → [Approval steps] → Approved/Rejected
      *
+     * An approval step counts as done only once the workflow has moved past
+     * it; one that is still waiting, or was never reached, is not.
+     *
+     * @param iterable<WorkflowAction> $actions
+     * @param array{byInstance: array<int, string>, byAction: array<int, string>} $decisions
+     * @param array{isFinished: bool, isRejected: bool, isPublished: bool, isChangedSinceApproval: bool} $state
      * @return array{items: array<int, array<string, mixed>>, currentIndex: int}
      */
     private function buildPhases(
-        $actions,
+        iterable $actions,
         ?WorkflowActionInstance $currentAction,
-        array $executedActionIds,
-        bool $isFinished,
-        bool $isRejected
+        array $decisions,
+        array $state
     ): array {
-        $phases = [];
         $currentBaseActionId = null;
         $currentSort = null;
 
@@ -365,33 +463,26 @@ class WorkflowStatusService
             }
         }
 
-        // Identify user-facing actions (approval steps) from the definition
-        $approvalActions = [];
-        foreach ($actions as $action) {
-            if ($this->isApprovalAction($action->ClassName)) {
-                $approvalActions[] = $action;
-            }
-        }
-
-        // Phase 1: Submitted (always present — completed once workflow starts)
-        $phases[] = [
+        $phases = [[
             'id' => 'submitted',
             'title' => _t(__CLASS__ . '.SUBMITTED', 'Submitted'),
-            'status' => 'completed',
-        ];
+            'status' => WorkflowStatusService::PHASE_COMPLETED,
+        ]];
 
-        // Phase 2+: Each approval action becomes a phase
         $foundActive = false;
-        foreach ($approvalActions as $action) {
-            $status = 'pending';
+        foreach ($this->getApprovalActions($actions) as $action) {
+            $status = WorkflowStatusService::PHASE_PENDING;
+            $decision = $decisions['byAction'][(int)$action->ID] ?? null;
 
             if ($currentBaseActionId === (int)$action->ID) {
-                $status = 'active';
+                $status = WorkflowStatusService::PHASE_ACTIVE;
                 $foundActive = true;
-            } elseif (in_array((int)$action->ID, $executedActionIds, true)) {
-                $status = 'completed';
+            } elseif ($decision !== null) {
+                $status = $decision === WorkflowStatusService::DECISION_REJECTED
+                    ? WorkflowStatusService::PHASE_REJECTED
+                    : WorkflowStatusService::PHASE_COMPLETED;
             } elseif (!$foundActive && $currentSort !== null && $currentSort < (int)$action->Sort) {
-                $status = 'active';
+                $status = WorkflowStatusService::PHASE_ACTIVE;
                 $foundActive = true;
             }
 
@@ -402,44 +493,140 @@ class WorkflowStatusService
             ];
         }
 
-        // Final phase: Approved (ready to publish) or Rejected
-        $finalStatus = 'pending';
-        $finalTitle = _t(__CLASS__ . '.APPROVED', 'Approved');
-        if ($isRejected) {
-            $finalStatus = 'rejected';
-            $finalTitle = _t(__CLASS__ . '.REJECTED', 'Rejected');
-        } elseif ($isFinished && !$isRejected) {
-            $finalStatus = 'completed';
-        }
+        $phases[] = $this->buildOutcomePhase($state);
 
-        $phases[] = [
-            'id' => 'outcome',
-            'title' => $finalTitle,
-            'status' => $finalStatus,
+        return [
+            'items' => $this->withDistinctTitles($phases),
+            'currentIndex' => $this->findCurrentIndex($phases, $state['isFinished']),
         ];
+    }
 
-        // Determine currentIndex
-        $currentIndex = 0;
-        foreach ($phases as $i => $phase) {
-            if ($phase['status'] === 'active') {
-                $currentIndex = $i;
-                break;
-            }
-            if ($phase['status'] === 'rejected') {
-                $currentIndex = $i;
-                break;
+    /**
+     * @param iterable<WorkflowAction> $actions
+     * @return array<int, WorkflowAction>
+     */
+    private function getApprovalActions(iterable $actions): array
+    {
+        $approvalActions = [];
+
+        foreach ($actions as $action) {
+            if ($this->isApprovalAction($action->ClassName)) {
+                $approvalActions[] = $action;
             }
         }
 
-        // If workflow is finished and no active phase found, point to the last phase
-        if ($isFinished && $currentIndex === 0) {
-            $currentIndex = count($phases) - 1;
+        return $approvalActions;
+    }
+
+    /**
+     * @param array{isFinished: bool, isRejected: bool, isPublished: bool, isChangedSinceApproval: bool} $state
+     * @return array<string, mixed>
+     */
+    private function buildOutcomePhase(array $state): array
+    {
+        if ($state['isRejected']) {
+            return [
+                'id' => 'outcome',
+                'title' => _t(__CLASS__ . '.REJECTED', 'Rejected'),
+                'status' => WorkflowStatusService::PHASE_REJECTED,
+            ];
         }
 
         return [
-            'items' => $phases,
-            'currentIndex' => $currentIndex,
+            'id' => 'outcome',
+            'title' => _t(__CLASS__ . '.APPROVED', 'Approved'),
+            'status' => $state['isFinished']
+                ? WorkflowStatusService::PHASE_COMPLETED
+                : WorkflowStatusService::PHASE_PENDING,
         ];
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $phases
+     */
+    private function findCurrentIndex(array $phases, bool $isFinished): int
+    {
+        if ($isFinished) {
+            return count($phases) - 1;
+        }
+
+        foreach ($phases as $index => $phase) {
+            if ($phase['status'] === WorkflowStatusService::PHASE_ACTIVE) {
+                return $index;
+            }
+        }
+
+        return 0;
+    }
+
+    /**
+     * Stages often share step names ("Review & approve"), which reads as the
+     * same step twice; repeated titles are numbered.
+     *
+     * @param array<int, array<string, mixed>> $phases
+     * @return array<int, array<string, mixed>>
+     */
+    private function withDistinctTitles(array $phases): array
+    {
+        $counts = array_count_values(array_map(static fn (array $phase): string => (string)$phase['title'], $phases));
+        $seen = [];
+
+        foreach ($phases as $index => $phase) {
+            $title = (string)$phase['title'];
+
+            if ($counts[$title] < 2) {
+                continue;
+            }
+
+            $seen[$title] = ($seen[$title] ?? 0) + 1;
+            $phases[$index]['title'] = _t(
+                __CLASS__ . '.NUMBERED_STEP',
+                '{title} ({number})',
+                ['title' => $title, 'number' => $seen[$title]]
+            );
+        }
+
+        return $phases;
+    }
+
+    /**
+     * What happened at each step the workflow has moved past: approved when
+     * it moved on, rejected when it moved to a step that rejects the content.
+     * A step the workflow is still on has no decision yet.
+     *
+     * @return array{byInstance: array<int, string>, byAction: array<int, string>}
+     *   Decisions keyed by action instance ID, and by the definition's action
+     *   ID (latest run).
+     */
+    private function getDecisions(WorkflowInstance $instance, WorkflowDefinition $definition): array
+    {
+        $rejectingActionIds = array_map(
+            'intval',
+            CancelWorkflowAction::get()->filter('WorkflowDefID', $definition->ID)->column('ID')
+        );
+        $runs = WorkflowActionInstance::get()
+            ->filter('WorkflowID', $instance->ID)
+            ->sort('ID')
+            ->map('ID', 'BaseActionID')
+            ->toArray();
+        $instanceIds = array_keys($runs);
+        $decisions = ['byInstance' => [], 'byAction' => []];
+
+        foreach ($instanceIds as $position => $instanceId) {
+            $nextInstanceId = $instanceIds[$position + 1] ?? null;
+
+            if ($nextInstanceId === null) {
+                continue;
+            }
+
+            $decision = in_array((int)$runs[$nextInstanceId], $rejectingActionIds, true)
+                ? WorkflowStatusService::DECISION_REJECTED
+                : WorkflowStatusService::DECISION_APPROVED;
+            $decisions['byInstance'][(int)$instanceId] = $decision;
+            $decisions['byAction'][(int)$runs[$instanceId]] = $decision;
+        }
+
+        return $decisions;
     }
 
     /**
@@ -467,8 +654,8 @@ class WorkflowStatusService
             return $baseAction->Title;
         }
 
-        // For non-approval actions (assign, notify), show as "Processing"
-        return 'Processing';
+        // Assign and notify steps run straight away, so there is nothing to name.
+        return _t(__CLASS__ . '.PROCESSING', 'Processing');
     }
 
     /**
@@ -545,56 +732,36 @@ class WorkflowStatusService
     }
 
     /**
-     * Get IDs of all definition actions that were executed in this workflow instance.
+     * Steps the workflow has finished, newest first. The step it is waiting
+     * on is left out until someone acts on it.
      *
-     * @return int[]
+     * @param array{byInstance: array<int, string>, byAction: array<int, string>} $decisions
+     * @return array<int, array<string, mixed>>
      */
-    private function getExecutedActionIds(WorkflowInstance $instance): array
-    {
-        $actionInstances = WorkflowActionInstance::get()
-            ->filter([
-                'WorkflowID' => $instance->ID,
-                'Finished' => 1,
-            ]);
-
-        $ids = [];
-        foreach ($actionInstances as $actionInstance) {
-            $baseId = (int)$actionInstance->BaseActionID;
-            if ($baseId > 0) {
-                $ids[] = $baseId;
-            }
-        }
-
-        return array_unique($ids);
-    }
-
-    private function getHistory(WorkflowInstance $instance): array
+    private function getHistory(WorkflowInstance $instance, array $decisions): array
     {
         $actionInstances = WorkflowActionInstance::get()
             ->filter([
                 'WorkflowID' => $instance->ID,
                 'Finished' => 1,
             ])
-            ->sort('Created', 'DESC')
+            ->exclude('ID', (int)$instance->CurrentActionID)
+            // Automatic steps run within the same second as the decision before them.
+            ->sort(['Created' => 'DESC', 'ID' => 'DESC'])
             ->limit(WorkflowStatusService::HISTORY_LIMIT);
 
         $history = [];
 
         foreach ($actionInstances as $actionInstance) {
             $member = $actionInstance->Member();
-            $baseAction = $actionInstance->BaseAction();
-            $title = $actionInstance->getTitle();
             $comment = trim((string)$actionInstance->Comment);
-            $actionType = $baseAction instanceof WorkflowAction && $baseAction->exists()
-                ? $this->resolveActionType($baseAction->ClassName)
-                : 'action';
 
             $history[] = [
                 'id' => (int)$actionInstance->ID,
-                'title' => $title,
+                'title' => $actionInstance->getTitle(),
                 'comment' => $comment !== '' ? $comment : null,
                 'date' => $actionInstance->Created,
-                'actionType' => $actionType,
+                'actionType' => $this->getHistoryType($actionInstance, $decisions),
                 'author' => $member instanceof Member && $member->exists()
                     ? $member->getName()
                     : null,
@@ -602,6 +769,26 @@ class WorkflowStatusService
         }
 
         return $history;
+    }
+
+    /**
+     * @param array{byInstance: array<int, string>, byAction: array<int, string>} $decisions
+     */
+    private function getHistoryType(WorkflowActionInstance $actionInstance, array $decisions): string
+    {
+        $baseAction = $actionInstance->BaseAction();
+
+        if (!$baseAction instanceof WorkflowAction || !$baseAction->exists()) {
+            return 'action';
+        }
+
+        if ($this->isApprovalAction($baseAction->ClassName)) {
+            $decision = $decisions['byInstance'][(int)$actionInstance->ID] ?? null;
+
+            return $decision === WorkflowStatusService::DECISION_REJECTED ? 'rejection' : 'approval';
+        }
+
+        return $this->resolveActionType($baseAction->ClassName);
     }
 
     /**

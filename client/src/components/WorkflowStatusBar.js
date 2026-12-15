@@ -41,6 +41,21 @@ const statusIndicator = (workflowStatus) => {
 
 const isRejected = (data) => data?.isRejected === true;
 const isPublished = (data) => data?.isPublished === true;
+const isChangedSinceApproval = (data) => data?.isChangedSinceApproval === true;
+
+// What starting a new workflow means in each finished state.
+const restartHint = (rejected, changed) => {
+  if (rejected) {
+    return i18n._t('WorkflowPanel.RESTART_HINT_REJECTED', 'Made the requested changes? Submit the content again:');
+  }
+  if (changed) {
+    return i18n._t(
+      'WorkflowPanel.RESTART_HINT_CHANGED',
+      'The content has changed since it was approved, so it needs a new approval:'
+    );
+  }
+  return i18n._t('WorkflowPanel.RESTART_HINT', 'Start a new approval:');
+};
 
 const WorkflowStatusBar = ({ data, onViewDetails, onTransition, onStartWorkflow }) => {
   const [comment, setComment] = useState('');
@@ -51,6 +66,7 @@ const WorkflowStatusBar = ({ data, onViewDetails, onTransition, onStartWorkflow 
   const status = statusIndicator(data.workflowStatus);
   const rejected = isRejected(data);
   const published = isPublished(data);
+  const changed = isChangedSinceApproval(data);
   const isFinished = data.workflowStatus === WORKFLOW_STATUS.COMPLETE
     || data.workflowStatus === WORKFLOW_STATUS.CANCELLED;
 
@@ -59,7 +75,7 @@ const WorkflowStatusBar = ({ data, onViewDetails, onTransition, onStartWorkflow 
     barModifier = 'workflow-bar--rejected';
   } else if (published) {
     barModifier = 'workflow-bar--published';
-  } else if (isFinished) {
+  } else if (isFinished && !changed) {
     barModifier = 'workflow-bar--complete';
   }
 
@@ -75,7 +91,14 @@ const WorkflowStatusBar = ({ data, onViewDetails, onTransition, onStartWorkflow 
     statusLabel = i18n._t('WorkflowPanel.PUBLISHED', 'Published');
     statusIcon = 'check';
     statusTone = TONE.SUCCESS;
+  } else if (changed) {
+    statusLabel = i18n._t('WorkflowPanel.NEEDS_APPROVAL', 'Needs a new approval');
+    statusIcon = 'dot';
+    statusTone = TONE.MODIFIED;
   }
+
+  // The status label already says "Rejected" or "Published".
+  const showCurrent = Boolean(data.current) && !published && !rejected;
 
   const nextTransitions = data.nextTransitions || [];
   const backTransitions = data.backTransitions || [];
@@ -103,7 +126,7 @@ const WorkflowStatusBar = ({ data, onViewDetails, onTransition, onStartWorkflow 
           <span className="workflow-bar__status">
             {statusLabel}
           </span>
-          {data.current && !published && (
+          {showCurrent && (
             <>
               <span className="workflow-bar__separator" aria-hidden="true">•</span>
               <span className="workflow-bar__current">{data.current}</span>
@@ -189,7 +212,7 @@ const WorkflowStatusBar = ({ data, onViewDetails, onTransition, onStartWorkflow 
         <div className="workflow-bar__actions">
           <div className="workflow-bar__actions-left">
             <span className="workflow-bar__restart-hint">
-              {i18n._t('WorkflowPanel.RESTART_HINT', 'Content edited? Start a new approval cycle:')}
+              {restartHint(rejected, changed)}
             </span>
           </div>
           <div className="workflow-bar__actions-right">
