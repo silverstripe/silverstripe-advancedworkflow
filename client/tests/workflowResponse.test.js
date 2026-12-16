@@ -2,6 +2,7 @@ import {
   classifyLoadFailure,
   classifyWorkflowResponse,
   LOAD_FAILURE,
+  RESPONSE_DENIED,
   RESPONSE_FAILED,
   RESPONSE_NOT_APPLICABLE,
   RESPONSE_OK,
@@ -12,21 +13,22 @@ describe('classifyWorkflowResponse', () => {
     expect(classifyWorkflowResponse(200)).toBe(RESPONSE_OK);
   });
 
-  // Regression: a record the API cannot answer for is a normal state, not a
-  // fault — the panel must stay silent instead of showing "Unable to load
-  // workflow status."
-  it.each([400, 403, 404])('treats a %i as workflow not applying here', (status) => {
-    expect(classifyWorkflowResponse(status)).toBe(RESPONSE_NOT_APPLICABLE);
+  it('treats a 404 as workflow not applying to the record', () => {
+    expect(classifyWorkflowResponse(404)).toBe(RESPONSE_NOT_APPLICABLE);
   });
 
-  it.each([500, 502, 0])('treats a %i as a genuine failure', (status) => {
+  it.each([401, 403])('reports a %i as access denied', (status) => {
+    expect(classifyWorkflowResponse(status)).toBe(RESPONSE_DENIED);
+  });
+
+  it.each([400, 422, 500, 502, 0])('reports a %i as a failure', (status) => {
     expect(classifyWorkflowResponse(status)).toBe(RESPONSE_FAILED);
   });
 });
 
 describe('classifyLoadFailure', () => {
-  it('reports a 403 as a permission problem', () => {
-    expect(classifyLoadFailure(403)).toBe(LOAD_FAILURE.FORBIDDEN);
+  it.each([401, 403])('reports a %i as a permission problem', (status) => {
+    expect(classifyLoadFailure(status)).toBe(LOAD_FAILURE.FORBIDDEN);
   });
 
   it('reports other statuses as unavailable', () => {

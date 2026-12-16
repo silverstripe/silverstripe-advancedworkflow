@@ -82,6 +82,23 @@ $wf-tree-trunk-x: $wf-stage-padding-x + $wf-stage-num-size * 0.5;
   @include wf-focus-ring(rem(1));
 }
 
+// A native button that takes the look of the card it fills.
+@mixin wf-card-button {
+  display: flex;
+  align-items: center;
+  gap: $wf-substep-gap;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  @include wf-focus-ring(rem(1));
+}
+
 @mixin wf-tree-node-selected {
   border-color: $cms-blue-500;
   background: $cms-blue-10;
@@ -309,6 +326,7 @@ $wf-tree-trunk-x: $wf-stage-padding-x + $wf-stage-num-size * 0.5;
     @include wf-tree-node;
 
     position: relative;
+    padding: 0 rem(8) 0 0;
     margin: $wf-tree-gap 0 0 $wf-tree-elbow;
 
     // Elbow connector from the trunk into this card.
@@ -341,7 +359,7 @@ $wf-tree-trunk-x: $wf-stage-padding-x + $wf-stage-num-size * 0.5;
 
     // The gate's status tag sits on its own row under the text, as tags do
     // on CMS decision-tree items.
-    &--gate {
+    &--gate .wf-builder__substep-select {
       flex-wrap: wrap;
       row-gap: rem(4);
 
@@ -355,6 +373,14 @@ $wf-tree-trunk-x: $wf-stage-padding-x + $wf-stage-num-size * 0.5;
     }
   }
 
+  &__substep-select {
+    @include wf-card-button;
+
+    flex: 1;
+    min-width: 0;
+    padding: rem(7) rem(4) rem(8) rem(12);
+  }
+
   &__substep-icon {
     display: inline-flex;
     flex-shrink: 0;
@@ -364,6 +390,7 @@ $wf-tree-trunk-x: $wf-stage-padding-x + $wf-stage-num-size * 0.5;
   }
 
   &__substep-info {
+    display: block;
     flex: 1;
     min-width: 0;
   }
@@ -513,8 +540,12 @@ $wf-tree-trunk-x: $wf-stage-padding-x + $wf-stage-num-size * 0.5;
 
   &__raw-step {
     @include wf-tree-node;
+    @include wf-card-button;
 
     margin-bottom: rem(6);
+    padding: rem(7) rem(12) rem(8);
+    border: rem(1) solid $cms-tree-line;
+    background: $cms-white;
 
     &--selected {
       @include wf-tree-node-selected;
@@ -638,6 +669,15 @@ $wf-tree-trunk-x: $wf-stage-padding-x + $wf-stage-num-size * 0.5;
     color: $cms-text-light;
   }
 
+  &__field-error {
+    margin: rem(4) 0 0;
+    color: $cms-text-danger;
+  }
+
+  &__required {
+    color: $cms-text-danger;
+  }
+
   &__edit-divider {
     height: rem(1);
     margin: rem(20) 0;
@@ -747,7 +787,7 @@ $wf-tree-trunk-x: $wf-stage-padding-x + $wf-stage-num-size * 0.5;
 
   &__placeholder {
     padding-left: rem(6);
-    color: $cms-grey-400;
+    color: $cms-text-light;
     font-style: italic;
   }
 
@@ -806,12 +846,18 @@ $wf-tree-trunk-x: $wf-stage-padding-x + $wf-stage-num-size * 0.5;
     box-shadow: $cms-shadow-s;
   }
 
+  &__list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
   &__option {
-    display: flex !important;
+    display: flex;
     align-items: center;
     gap: rem(8);
     min-height: rem(32);
-    margin: 0 !important;
+    margin: 0;
     padding: rem(6) rem(12);
     border-bottom: rem(1) solid $cms-border-light;
     color: $cms-text-default;
@@ -821,28 +867,55 @@ $wf-tree-trunk-x: $wf-stage-padding-x + $wf-stage-num-size * 0.5;
       border-bottom: 0;
     }
 
-    input[type="checkbox"] {
-      width: rem(14) !important;
-      height: rem(14) !important;
-      min-width: rem(14) !important;
-      margin: 0 !important;
-      padding: 0;
-      flex: 0 0 auto;
-      accent-color: $cms-text-link;
-      cursor: pointer;
-    }
-
-    span {
-      flex: 1 1 auto;
-    }
-
-    &:hover {
+    &:hover,
+    &--active {
       background: $cms-blue-02;
+    }
+
+    // The option under the keyboard is outlined too, not only tinted.
+    &--active {
+      outline: rem(2) solid $cms-border-focus;
+      outline-offset: rem(-2);
     }
   }
 
+  &__check {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: rem(14);
+    height: rem(14);
+    border: rem(1) solid $cms-text-light;
+    border-radius: $cms-radius-tag;
+    background: $cms-white;
+    color: $cms-white;
+    font-size: rem(9);
+
+    &--on {
+      border-color: $cms-text-link;
+      background: $cms-text-link;
+    }
+  }
+
+  &__option-label {
+    flex: 1 1 auto;
+  }
+
   &__empty {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: rem(8);
     padding: rem(8) rem(12);
     color: $cms-text-light;
+  }
+
+  &__retry {
+    @include wf-btn-outline;
+  }
+
+  &__status {
+    @include wf-visually-hidden;
   }
 }

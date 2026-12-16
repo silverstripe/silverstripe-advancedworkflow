@@ -87,8 +87,10 @@ class WorkflowBuilderController extends AdminController
             return $this->error(_t(__CLASS__ . '.MISSING_RECORD', 'Missing ID or ClassName'), 400);
         }
 
+        // Not found rather than a bad request: the panel reads a 404 as
+        // "workflow does not apply to this record" and stays hidden.
         if (!$this->isTargetClass($className)) {
-            return $this->error(_t(__CLASS__ . '.UNKNOWN_CLASS', 'Unknown ClassName'), 400);
+            return $this->error(_t(__CLASS__ . '.UNKNOWN_CLASS', 'Unknown ClassName'), 404);
         }
 
         $record = $this->findTargetRecord($className, $recordId);

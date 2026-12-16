@@ -1,7 +1,6 @@
 import React from 'react';
 import i18n from 'i18n';
 import Icon from './Icon';
-import onActivateKey from '../lib/keyboard';
 import { STEP_TYPES, STAGE_KIND } from '../lib/workflowStages';
 import { metaFor } from '../lib/stepMeta';
 
@@ -20,6 +19,7 @@ export default function StageCard({
   number,
   selectedId,
   stepTitle,
+  canRemove = () => true,
   onSelectStep,
   onAddSupport,
   onRemoveSupport,
@@ -36,34 +36,37 @@ export default function StageCard({
     ].filter(Boolean).join(' ');
 
     return (
-      <div
-        key={step.id}
-        className={classes}
-        onClick={() => onSelectStep(step.id)}
-        onKeyDown={onActivateKey(() => onSelectStep(step.id))}
-        role="button"
-        tabIndex={0}
-        aria-pressed={selectedId === step.id}
-      >
-        <span className="wf-builder__substep-icon"><Icon name={meta.icon} /></span>
-        <div className="wf-builder__substep-info">
-          <span className="wf-builder__substep-title">{step.title}</span>
-          <span className="wf-builder__substep-role">{meta.role}</span>
-        </div>
-        {isGate && (
-          <span
-            className="wf-builder__gate-badge"
-            title={i18n._t('WorkflowBuilder.GATE_HINT', 'The workflow waits here until someone approves or rejects')}
-          >
-            <Icon name="pause" /> {i18n._t('WorkflowBuilder.GATE_BADGE', 'Waits for a decision')}
+      <div key={step.id} className={classes}>
+        <button
+          type="button"
+          className="wf-builder__substep-select"
+          onClick={() => onSelectStep(step.id)}
+          aria-current={selectedId === step.id ? 'true' : undefined}
+        >
+          <span className="wf-builder__substep-icon" aria-hidden="true"><Icon name={meta.icon} /></span>
+          <span className="wf-builder__substep-info">
+            <span className="wf-builder__substep-title">{step.title}</span>
+            <span className="wf-builder__substep-role">{meta.role}</span>
           </span>
-        )}
+          {isGate && (
+            <span
+              className="wf-builder__gate-badge"
+              title={i18n._t('WorkflowBuilder.GATE_HINT', 'The workflow waits here until someone approves or rejects')}
+            >
+              <Icon name="pause" /> {i18n._t('WorkflowBuilder.GATE_BADGE', 'Waits for a decision')}
+            </span>
+          )}
+        </button>
         {removable && (
           <button
             type="button"
             className="wf-builder__substep-remove"
+            aria-label={i18n.inject(
+              i18n._t('WorkflowBuilder.REMOVE_STEP_NAMED', 'Remove "{title}" from the stage'),
+              { title: step.title }
+            )}
             title={i18n._t('WorkflowBuilder.REMOVE_STEP_FROM_STAGE', 'Remove this step from the stage')}
-            onClick={(e) => { e.stopPropagation(); onRemoveSupport(stage.id, step.type); }}
+            onClick={() => onRemoveSupport(stage.id, step.type)}
           >
             <Icon name="cross" />
           </button>
@@ -138,18 +141,23 @@ export default function StageCard({
               )}
           </span>
         </div>
+        {[...stage.support, stage.anchor].every(canRemove) && (
         <button
           type="button"
           className="wf-builder__stage-remove"
+          aria-label={isPublish
+            ? i18n._t('WorkflowBuilder.REMOVE_PUBLISH_STAGE', 'Remove the publish stage')
+            : i18n.inject(i18n._t('WorkflowBuilder.REMOVE_STAGE_NAMED', 'Remove stage {number}'), { number })}
           title={i18n._t('WorkflowBuilder.REMOVE_STAGE', 'Remove this whole stage')}
           onClick={() => onRemoveStage(stage.id)}
         >
           <Icon name="trash" />
         </button>
+        )}
       </div>
 
       <div className="wf-builder__stage-steps">
-        {!isPublish && stage.support.map((step) => renderSubStep(step, { removable: true }))}
+        {!isPublish && stage.support.map((step) => renderSubStep(step, { removable: canRemove(step) }))}
         {renderSubStep(stage.anchor, { isGate: !isPublish })}
       </div>
 

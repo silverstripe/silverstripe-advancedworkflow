@@ -8,9 +8,9 @@
 //
 // NON-DESTRUCTIVENESS CONTRACT (see the redesign plan):
 //  1. Existing step/transition objects are never mutated in place
-//     and their DB `id` + original `title` are preserved end to
-//     end, because the save reconciler matches transitions by id
-//     then by title and re-applies per-transition restrictions.
+//     and their DB `id` is preserved end to end, because the save
+//     reconciler matches transitions by id and re-applies their
+//     restrictions.
 //  2. The rejection path is a single shared set — several gates
 //     may reject to the same Cancel node.
 //  3. Anything that does not fit a clean stage falls into
@@ -35,14 +35,18 @@ export const STAGE_KIND = Object.freeze({
   PUBLISH: 'publish',
 });
 
-// UI-only transition role labels. These are also the persisted
-// titles for transitions this module creates; "Reject" must stay
-// literally "Reject" so the server's reject/approve title heuristic
-// classifies it correctly.
-export const TRANSITION_TITLE = Object.freeze({
-  NEXT: 'Next',
-  APPROVE: 'Approve',
-  REJECT: 'Reject',
+export const TRANSITION_ROLE = Object.freeze({
+  NEXT: 'next',
+  APPROVE: 'approve',
+  REJECT: 'reject',
+});
+
+// What choosing a transition decides, as the server sends and expects it
+// (WorkflowTransitionDecision::clientValue()).
+export const TRANSITION_DECISION = Object.freeze({
+  APPROVE: 'approve',
+  REJECT: 'reject',
+  NONE: 'none',
 });
 
 const DEFAULT_TRANSITION_TYPE = 'Active';
@@ -51,8 +55,16 @@ const DEFAULT_TRANSITION_TYPE = 'Active';
 // leading into an approval gate.
 const SUPPORT_TYPES = Object.freeze([STEP_TYPES.ASSIGN, STEP_TYPES.NOTIFICATION]);
 
-// Titles applied to auto-created cluster steps.
-const DEFAULT_TITLES = Object.freeze({
+// Titles given to the steps and transitions this module creates. Callers
+// pass translated ones through setDefaultTitles(); these are the fallbacks.
+// A transition's title is only its label: what it decides is its `decision`.
+let transitionTitles = Object.freeze({
+  [TRANSITION_ROLE.NEXT]: 'Next',
+  [TRANSITION_ROLE.APPROVE]: 'Approve',
+  [TRANSITION_ROLE.REJECT]: 'Reject',
+});
+
+let defaultTitles = Object.freeze({
   [STEP_TYPES.ASSIGN]: 'Assign reviewers',
   [STEP_TYPES.NOTIFICATION]: 'Notify reviewers',
   [STEP_TYPES.APPROVAL]: 'Review & approve',
@@ -61,11 +73,26 @@ const DEFAULT_TITLES = Object.freeze({
   [STEP_TYPES.END]: 'Approved',
 });
 
-// Matches the server's reject/approve title heuristic
-// (WorkflowBuilderService::resolveBranchType).
-const REJECT_TITLE_RE = /(reject|back|change)/i;
+/**
+ * Replace the titles given to new steps and transitions, e.g. with
+ * translated ones.
+ *
+ * @param {Object<string, string>} stepTitles step type => title
+ * @param {Object<string, string>} [roleTitles] TRANSITION_ROLE => title
+ */
+export const setDefaultTitles = (stepTitles, roleTitles = {}) => {
+  defaultTitles = Object.freeze({ ...defaultTitles, ...stepTitles });
+  transitionTitles = Object.freeze({ ...transitionTitles, ...roleTitles });
+};
 
-export const isRejectTransition = (transition) => REJECT_TITLE_RE.test((transition && transition.title) || '');
+const ROLE_DECISION = Object.freeze({
+  [TRANSITION_ROLE.NEXT]: TRANSITION_DECISION.NONE,
+  [TRANSITION_ROLE.APPROVE]: TRANSITION_DECISION.APPROVE,
+  [TRANSITION_ROLE.REJECT]: TRANSITION_DECISION.REJECT,
+});
+
+export const isRejectTransition = (transition) => Boolean(transition)
+  && transition.decision === TRANSITION_DECISION.REJECT;
 
 const transitionsOf = (step) => (Array.isArray(step.transitions) ? step.transitions : []);
 
@@ -84,15 +111,23 @@ const uid = (type) => {
   return `new-${type}-${Date.now()}-${idCounter}`;
 };
 
-const makeTransition = (title, nextStepId) => ({
-  title,
+/**
+ * A new transition for a role, titled and deciding accordingly.
+ *
+ * @param {string} role One of TRANSITION_ROLE.
+ * @param {string} nextStepId
+ * @returns {Object}
+ */
+export const makeTransition = (role, nextStepId) => ({
+  title: transitionTitles[role],
   nextStepId,
+  decision: ROLE_DECISION[role],
   transitionType: DEFAULT_TRANSITION_TYPE,
 });
 
 const makeStep = (type, title) => ({
   id: uid(type),
-  title: title || DEFAULT_TITLES[type] || 'Step',
+  title: title || defaultTitles[type] || type,
   type,
   config: {},
   transitions: [],
@@ -114,7 +149,7 @@ const makeNotifyStep = (config = {}) => ({
 /**
  * Collect the set of step ids that belong to the shared rejection
  * path: every step reachable from an approval's reject transition,
- * plus Cancel steps and anything explicitly titled "reject…".
+ * plus Cancel steps.
  */
 const collectRejectReachable = (steps) => {
   const byId = new Map(steps.map((step) => [step.id, step]));
@@ -135,7 +170,7 @@ const collectRejectReachable = (steps) => {
   });
 
   steps.forEach((step) => {
-    if (step.type === STEP_TYPES.CANCEL || /reject/i.test(step.title || '')) {
+    if (step.type === STEP_TYPES.CANCEL) {
       reached.add(step.id);
     }
   });
@@ -249,6 +284,71 @@ export const buildStages = (steps) => {
   return { stages, rejection, approvedOutcome, otherSteps, endSteps };
 };
 
+// ------------------------------------------------------------
+// Editing one step's transitions by role
+// ------------------------------------------------------------
+
+/** The roles a step's transitions play: an approval approves or rejects; anything else moves on. */
+export const rolesFor = (step) => (step.type === STEP_TYPES.APPROVAL
+  ? [TRANSITION_ROLE.APPROVE, TRANSITION_ROLE.REJECT]
+  : [TRANSITION_ROLE.NEXT]);
+
+const transitionIndexFor = (step, role) => (role === TRANSITION_ROLE.REJECT
+  ? transitionsOf(step).findIndex(isRejectTransition)
+  : transitionsOf(step).findIndex((t) => !isRejectTransition(t)));
+
+/**
+ * @param {Object} step
+ * @param {string} role One of TRANSITION_ROLE.
+ * @returns {Object|null} The step's transition playing that role.
+ */
+export const findTransition = (step, role) => {
+  const index = transitionIndexFor(step, role);
+  return index < 0 ? null : transitionsOf(step)[index];
+};
+
+/**
+ * A copy of the step whose transition for `role` leads to `nextStepId`; an
+ * empty target removes that transition. An existing transition keeps its id,
+ * title and restrictions.
+ *
+ * @param {Object} step
+ * @param {string} role One of TRANSITION_ROLE.
+ * @param {string} nextStepId
+ * @returns {Object} new step
+ */
+export const withTransitionTarget = (step, role, nextStepId) => {
+  const transitions = [...transitionsOf(step)];
+  const index = transitionIndexFor(step, role);
+
+  if (!nextStepId) {
+    if (index >= 0) transitions.splice(index, 1);
+  } else if (index >= 0) {
+    transitions[index] = { ...transitions[index], nextStepId };
+  } else {
+    transitions.push(makeTransition(role, nextStepId));
+  }
+
+  return { ...step, transitions };
+};
+
+/**
+ * A copy of the step with `patch` merged into its transition for `role`.
+ *
+ * @param {Object} step
+ * @param {string} role One of TRANSITION_ROLE.
+ * @param {Object} patch e.g. { transitionType } or { groupIds }
+ * @returns {Object} new step
+ */
+export const withTransitionPatch = (step, role, patch) => {
+  const index = transitionIndexFor(step, role);
+  if (index < 0) return step;
+
+  const transitions = [...transitionsOf(step)];
+  transitions[index] = { ...transitions[index], ...patch };
+  return { ...step, transitions };
+};
+
 /** The step a stage is entered through (its first support step, or its anchor). */
 export const entryStepId = (stage) => {
   if (stage.kind === STAGE_KIND.REVIEW && stage.support.length > 0) {
@@ -287,8 +387,8 @@ const setForwardTarget = (step, nextStepId) => {
     return;
   }
 
-  const title = step.type === STEP_TYPES.APPROVAL ? TRANSITION_TITLE.APPROVE : TRANSITION_TITLE.NEXT;
-  step.transitions = [...transitions, makeTransition(title, nextStepId)];
+  const role = step.type === STEP_TYPES.APPROVAL ? TRANSITION_ROLE.APPROVE : TRANSITION_ROLE.NEXT;
+  step.transitions = [...transitions, makeTransition(role, nextStepId)];
 };
 
 /** Find the shared rejection entry (an existing approval's reject target), if any. */
@@ -315,8 +415,8 @@ const buildReviewCluster = (rejectTargetId, notifyConfig) => {
   const notify = makeNotifyStep(notifyConfig);
   const approval = makeStep(STEP_TYPES.APPROVAL);
 
-  assign.transitions = [makeTransition(TRANSITION_TITLE.NEXT, notify.id)];
-  notify.transitions = [makeTransition(TRANSITION_TITLE.NEXT, approval.id)];
+  assign.transitions = [makeTransition(TRANSITION_ROLE.NEXT, notify.id)];
+  notify.transitions = [makeTransition(TRANSITION_ROLE.NEXT, approval.id)];
 
   let cancel = null;
   let rejectId = rejectTargetId;
@@ -326,7 +426,7 @@ const buildReviewCluster = (rejectTargetId, notifyConfig) => {
     rejectId = cancel.id;
   }
 
-  approval.transitions = [makeTransition(TRANSITION_TITLE.REJECT, rejectId)];
+  approval.transitions = [makeTransition(TRANSITION_ROLE.REJECT, rejectId)];
 
   return { cluster: [assign, notify, approval], cancel, entryId: assign.id, approvalStep: approval };
 };
@@ -341,7 +441,7 @@ const rejectionInsertIndex = (steps) => {
 /**
  * Insert a new review stage. `afterStageId` / `beforeStageId` name
  * the neighbouring stages (from buildStages); pass null for the
- * ends. The previous stage's forward transition is rewired into the
+ * ends. Asked to go after the publish stage, it goes before it. The previous stage's forward transition is rewired into the
  * new cluster, and the new gate's Approve transition points at the
  * step the previous stage used to flow into.
  *
@@ -355,8 +455,15 @@ export const insertReviewStage = (steps, at = {}, notifyConfig = {}) => {
   const model = buildStages(next);
   const findStage = (id) => model.stages.find((stage) => stage.id === id) || null;
 
-  const afterStage = at.afterStageId ? findStage(at.afterStageId) : null;
-  const beforeStage = at.beforeStageId ? findStage(at.beforeStageId) : null;
+  let afterStage = at.afterStageId ? findStage(at.afterStageId) : null;
+  let beforeStage = at.beforeStageId ? findStage(at.beforeStageId) : null;
+
+  // Content is published only once every review has approved it, so a new
+  // review never goes after the publish stage.
+  if (afterStage && afterStage.kind === STAGE_KIND.PUBLISH) {
+    beforeStage = afterStage;
+    afterStage = model.stages[model.stages.indexOf(afterStage) - 1] || null;
+  }
 
   const { cluster, cancel, entryId, approvalStep } = buildReviewCluster(findRejectTargetId(next), notifyConfig);
 
@@ -405,9 +512,14 @@ export const insertPublishStage = (steps, at = {}) => {
     : model.stages[model.stages.length - 1];
 
   const publish = makeStep(STEP_TYPES.PUBLISH);
-  next.splice(rejectionInsertIndex(next), 0, publish);
+  const isAfterReview = Boolean(afterStage) && afterStage.kind === STAGE_KIND.REVIEW;
 
-  if (afterStage && afterStage.kind === STAGE_KIND.REVIEW) {
+  // Stages are read in list order, so the publish step goes straight after
+  // the gate it follows, ahead of any steps that now run after publishing.
+  const insertAt = isAfterReview ? indexOfId(next, afterStage.anchor.id) + 1 : rejectionInsertIndex(next);
+  next.splice(insertAt, 0, publish);
+
+  if (isAfterReview) {
     // Whatever followed the approval (e.g. notifying the author) now
     // follows the publish step instead.
     setForwardTarget(publish, afterStage.approveTargetId);
@@ -484,7 +596,7 @@ const addSupportStep = (steps, stage, supportType, notifyConfig) => {
   const step = supportType === STEP_TYPES.NOTIFICATION
     ? makeNotifyStep(notifyConfig)
     : makeStep(supportType);
-  step.transitions = [makeTransition(TRANSITION_TITLE.NEXT, successorId)];
+  step.transitions = [makeTransition(TRANSITION_ROLE.NEXT, successorId)];
 
   const insertAt = indexOfId(steps, successorId);
   const withStep = [...steps];
@@ -612,8 +724,9 @@ export const appendAuthorNotification = (steps, copy) => appendApprovedSteps(ste
  *    Approve transition to a shared end step. With only one transition the
  *    engine would follow the reject automatically, rejecting the content
  *    without anyone deciding.
- *  - end steps that nothing leads into any more are dropped, unless one is
- *    the workflow's first step.
+ *  - end steps that nothing leads into any more are dropped. Left in place,
+ *    one could become the workflow's first step, which would finish every
+ *    workflow at once.
  *
  * @param {Array} steps
  * @returns {Array} new steps
@@ -635,9 +748,8 @@ export const ensureWorkflowEnds = (steps) => {
     needsEnd.forEach((step) => setForwardTarget(step, end.id));
   }
 
-  return next.filter((step, index) => (
-    index === 0
-    || step.type !== STEP_TYPES.END
+  return next.filter((step) => (
+    step.type !== STEP_TYPES.END
     || transitionsOf(step).length > 0
     || hasInbound(next, step.id)
   ));

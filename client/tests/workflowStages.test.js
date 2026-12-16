@@ -4,6 +4,10 @@ import {
   buildStages,
   entryStepId,
   isRejectTransition,
+  makeTransition,
+  setDefaultTitles,
+  TRANSITION_DECISION,
+  TRANSITION_ROLE,
   insertReviewStage,
   insertPublishStage,
   removeStage,
@@ -14,14 +18,14 @@ import {
 } from '../src/lib/workflowStages';
 
 // A transition as the builder payload carries it.
-const tx = (id, title, nextStepId, extra = {}) => ({
+const tx = (id, title, nextStepId, decision = TRANSITION_DECISION.NONE) => ({
   id,
   title,
   nextStepId,
+  decision,
   transitionType: 'Active',
   userIds: [],
   groupIds: [],
-  ...extra,
 });
 
 const step = (id, title, type, transitions = []) => ({
@@ -37,10 +41,10 @@ const step = (id, title, type, transitions = []) => ({
 const exampleSteps = () => [
   step('1', 'Assign to Content Reviewers', STEP_TYPES.ASSIGN, [tx('t1', 'Notify', '2')]),
   step('2', 'Notify Content Reviewers', STEP_TYPES.NOTIFICATION, [tx('t2', 'Review', '3')]),
-  step('3', 'Content Review', STEP_TYPES.APPROVAL, [tx('t3', 'Approve', '4'), tx('t4', 'Reject', '9')]),
+  step('3', 'Content Review', STEP_TYPES.APPROVAL, [tx('t3', 'Approve', '4', TRANSITION_DECISION.APPROVE), tx('t4', 'Reject', '9', TRANSITION_DECISION.REJECT)]),
   step('4', 'Assign to Senior Editors', STEP_TYPES.ASSIGN, [tx('t5', 'Notify', '5')]),
   step('5', 'Notify Senior Editors', STEP_TYPES.NOTIFICATION, [tx('t6', 'Sign-off', '6')]),
-  step('6', 'Editorial Sign-off', STEP_TYPES.APPROVAL, [tx('t7', 'Approve', '7'), tx('t8', 'Reject', '9')]),
+  step('6', 'Editorial Sign-off', STEP_TYPES.APPROVAL, [tx('t7', 'Approve', '7', TRANSITION_DECISION.APPROVE), tx('t8', 'Reject', '9', TRANSITION_DECISION.REJECT)]),
   step('7', 'Assign Initiator (Approved)', STEP_TYPES.ASSIGN, [tx('t9', 'Notify', '8')]),
   step('8', 'Notify Initiator (Approved)', STEP_TYPES.NOTIFICATION, []),
   step('9', 'Reject Changes', STEP_TYPES.CANCEL, [tx('t10', 'Assign', '10')]),
@@ -94,7 +98,7 @@ describe('buildStages projection', () => {
   it('handles an approval with no reject transition', () => {
     const steps = [
       step('a', 'Assign', STEP_TYPES.ASSIGN, [tx('x1', 'Next', 'b')]),
-      step('b', 'Approve', STEP_TYPES.APPROVAL, [tx('x2', 'Approve', '')]),
+      step('b', 'Approve', STEP_TYPES.APPROVAL, [tx('x2', 'Approve', '', TRANSITION_DECISION.APPROVE)]),
     ];
     const m = buildStages(steps);
     expect(m.stages).toHaveLength(1);
@@ -118,8 +122,8 @@ describe('buildStages projection', () => {
   it('routes a support step with multiple outgoing transitions into otherSteps (no data loss)', () => {
     const steps = [
       step('a', 'Fan-out assign', STEP_TYPES.ASSIGN, [tx('f1', 'Next', 'b'), tx('f2', 'Also', 'c')]),
-      step('b', 'Approve', STEP_TYPES.APPROVAL, [tx('f3', 'Approve', '')]),
-      step('c', 'Approve 2', STEP_TYPES.APPROVAL, [tx('f4', 'Approve', '')]),
+      step('b', 'Approve', STEP_TYPES.APPROVAL, [tx('f3', 'Approve', '', TRANSITION_DECISION.APPROVE)]),
+      step('c', 'Approve 2', STEP_TYPES.APPROVAL, [tx('f4', 'Approve', '', TRANSITION_DECISION.APPROVE)]),
     ];
     const m = buildStages(steps);
     const other = m.otherSteps.find((s) => s.id === 'a');
@@ -127,11 +131,27 @@ describe('buildStages projection', () => {
     expect(other.transitions).toHaveLength(2);
   });
 
-  it('classifies reject transitions by title', () => {
-    expect(isRejectTransition({ title: 'Reject' })).toBe(true);
-    expect(isRejectTransition({ title: 'Send back' })).toBe(true);
-    expect(isRejectTransition({ title: 'Request changes' })).toBe(true);
-    expect(isRejectTransition({ title: 'Approve' })).toBe(false);
+  it('classifies reject transitions by their decision, never their title', () => {
+    expect(isRejectTransition({ title: 'Approve changes', decision: TRANSITION_DECISION.REJECT })).toBe(true);
+    expect(isRejectTransition({ title: 'Send back', decision: TRANSITION_DECISION.NONE })).toBe(false);
+    expect(isRejectTransition({ title: 'Reject', decision: TRANSITION_DECISION.APPROVE })).toBe(false);
+    expect(isRejectTransition({ title: 'Reject' })).toBe(false);
+    expect(isRejectTransition(null)).toBe(false);
+  });
+
+  it('keeps a step titled "reject" on the approval path when nothing rejects into it', () => {
+    const steps = [
+      step('1', 'Review', STEP_TYPES.APPROVAL, [
+        tx('a', 'Approve changes', '2', TRANSITION_DECISION.APPROVE),
+        tx('r', 'Send back', '3', TRANSITION_DECISION.REJECT),
+      ]),
+      step('2', 'Notify reject team', STEP_TYPES.NOTIFICATION),
+      step('3', 'Reject changes', STEP_TYPES.CANCEL),
+    ];
+    const m = buildStages(steps);
+
+    expect(m.stages[0].approveTargetId).toBe('2');
+    expect(m.rejection.map((s) => s.id)).toEqual(['3']);
   });
 });
 
@@ -257,7 +277,7 @@ describe('workflow ends', () => {
   const singleStage = () => [
     step('1', 'Assign', STEP_TYPES.ASSIGN, [tx('t1', 'Next', '2')]),
     step('2', 'Notify', STEP_TYPES.NOTIFICATION, [tx('t2', 'Next', '3')]),
-    step('3', 'Review', STEP_TYPES.APPROVAL, [tx('t3', 'Reject', '4')]),
+    step('3', 'Review', STEP_TYPES.APPROVAL, [tx('t3', 'Reject', '4', TRANSITION_DECISION.REJECT)]),
     step('4', 'Reject changes', STEP_TYPES.CANCEL),
   ];
 
@@ -301,10 +321,15 @@ describe('workflow ends', () => {
     expect(next.filter((s) => s.type === STEP_TYPES.END)).toHaveLength(1);
   });
 
-  it('keeps an end step that is the first step', () => {
-    const steps = [step('1', 'Only', STEP_TYPES.END)];
+  it('drops an end step left first in the list with nothing leading into it', () => {
+    const steps = ensureWorkflowEnds(singleStage());
+    const end = steps.find((s) => s.type === STEP_TYPES.END);
+    const withEndFirst = [end, ...steps.filter((s) => s !== end)];
 
-    expect(ensureWorkflowEnds(steps)).toEqual(steps);
+    const next = ensureWorkflowEnds(removeStage(withEndFirst, 'stage-3'));
+
+    expect(next.find((s) => s.type === STEP_TYPES.END)).toBeUndefined();
+    expect(next.map((s) => s.type)).toEqual([STEP_TYPES.CANCEL]);
   });
 
   it('shows a transition into an end step as the end of the workflow, not as a step', () => {
@@ -330,7 +355,7 @@ describe('appendApprovedSteps', () => {
 
   it('runs steps after the final approval instead of ending there', () => {
     const steps = ensureWorkflowEnds([
-      step('1', 'Review', STEP_TYPES.APPROVAL, [tx('t1', 'Reject', '2')]),
+      step('1', 'Review', STEP_TYPES.APPROVAL, [tx('t1', 'Reject', '2', TRANSITION_DECISION.REJECT)]),
       step('2', 'Reject changes', STEP_TYPES.CANCEL),
     ]);
 
@@ -368,7 +393,7 @@ describe('appendApprovedSteps', () => {
 describe('appendAuthorNotification', () => {
   it('assigns the author before emailing them', () => {
     const steps = ensureWorkflowEnds([
-      step('1', 'Review', STEP_TYPES.APPROVAL, [tx('t1', 'Reject', '2')]),
+      step('1', 'Review', STEP_TYPES.APPROVAL, [tx('t1', 'Reject', '2', TRANSITION_DECISION.REJECT)]),
       step('2', 'Reject changes', STEP_TYPES.CANCEL),
     ]);
 
@@ -388,6 +413,55 @@ describe('appendAuthorNotification', () => {
     // Notify steps without an email body send nothing.
     expect(notify.config.emailTemplate).toBe('Your changes were approved.');
     expect(notify.config.emailSubject).toBe('Approved: $Context.Title');
+  });
+});
+
+describe('new transitions', () => {
+  afterEach(() => setDefaultTitles({}, {
+    [TRANSITION_ROLE.NEXT]: 'Next',
+    [TRANSITION_ROLE.APPROVE]: 'Approve',
+    [TRANSITION_ROLE.REJECT]: 'Reject',
+  }));
+
+  it('records what each role decides', () => {
+    expect(makeTransition(TRANSITION_ROLE.APPROVE, 'x').decision).toBe(TRANSITION_DECISION.APPROVE);
+    expect(makeTransition(TRANSITION_ROLE.REJECT, 'x').decision).toBe(TRANSITION_DECISION.REJECT);
+    expect(makeTransition(TRANSITION_ROLE.NEXT, 'x').decision).toBe(TRANSITION_DECISION.NONE);
+  });
+
+  it('wires a new stage with an approve and a reject decision', () => {
+    const gate = insertReviewStage([], {}).find((s) => s.type === STEP_TYPES.APPROVAL);
+
+    expect(gate.transitions.map((t) => t.decision)).toEqual([TRANSITION_DECISION.REJECT]);
+    const withEnd = ensureWorkflowEnds([...insertReviewStage([], {})]).find((s) => s.type === STEP_TYPES.APPROVAL);
+    expect(withEnd.transitions.map((t) => t.decision).sort()).toEqual(
+      [TRANSITION_DECISION.APPROVE, TRANSITION_DECISION.REJECT]
+    );
+  });
+
+  it('uses the titles it is given', () => {
+    setDefaultTitles({ [STEP_TYPES.APPROVAL]: 'Revue' }, { [TRANSITION_ROLE.REJECT]: 'Refuser' });
+    const gate = insertReviewStage([], {}).find((s) => s.type === STEP_TYPES.APPROVAL);
+
+    expect(gate.title).toBe('Revue');
+    expect(gate.transitions[0].title).toBe('Refuser');
+  });
+});
+
+describe('insertReviewStage with a publish stage', () => {
+  it('adds the new review before publishing, not after', () => {
+    const withPublish = insertPublishStage(exampleSteps(), {});
+    const publishStage = buildStages(withPublish).stages.find((s) => s.kind === STAGE_KIND.PUBLISH);
+
+    const next = insertReviewStage(withPublish, { afterStageId: publishStage.id });
+    const stages = buildStages(next).stages;
+
+    expect(stages.map((s) => s.kind)).toEqual([
+      STAGE_KIND.REVIEW, STAGE_KIND.REVIEW, STAGE_KIND.REVIEW, STAGE_KIND.PUBLISH,
+    ]);
+    expect(stages[2].approveTargetId).toBe(entryStepId(stages[3]));
+    expect(next.find((s) => s.id === '6').transitions.find((t) => t.id === 't7').nextStepId)
+      .toBe(entryStepId(stages[2]));
   });
 });
 

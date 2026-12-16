@@ -1,16 +1,15 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import i18n from 'i18n';
 import StepTracker from './StepTracker';
 import Icon from './Icon';
 import { WORKFLOW_FORM_ACTION } from '../lib/cmsForm';
 import { transitionVariant, TRANSITION_VARIANT } from '../lib/transitionVariant';
-
-const WORKFLOW_STATUS = Object.freeze({
-  ACTIVE: 'Active',
-  PAUSED: 'Paused',
-  COMPLETE: 'Complete',
-  CANCELLED: 'Cancelled',
-});
+import {
+  FINISHED_STATE,
+  WORKFLOW_STATUS,
+  isTurnedDown,
+  resolveFinishedState,
+} from '../lib/workflowState';
 
 // Tones map to `workflow-bar__indicator--<tone>` colour modifiers.
 const TONE = Object.freeze({
@@ -20,90 +19,129 @@ const TONE = Object.freeze({
   DANGER: 'danger',
 });
 
-const statusIndicator = (workflowStatus) => {
-  const indicators = {
-    [WORKFLOW_STATUS.ACTIVE]: {
-      tone: TONE.WARNING, icon: 'dot', label: i18n._t('WorkflowPanel.STATUS_ACTIVE', 'In Progress'),
-    },
-    [WORKFLOW_STATUS.PAUSED]: {
-      tone: TONE.MODIFIED, icon: 'approval', label: i18n._t('WorkflowPanel.STATUS_PAUSED', 'Awaiting approval'),
-    },
-    [WORKFLOW_STATUS.COMPLETE]: {
-      tone: TONE.SUCCESS, icon: 'check', label: i18n._t('WorkflowPanel.STATUS_COMPLETE', 'Complete'),
-    },
-    [WORKFLOW_STATUS.CANCELLED]: {
-      tone: TONE.DANGER, icon: 'cross', label: i18n._t('WorkflowPanel.STATUS_CANCELLED', 'Cancelled'),
-    },
-  };
+const runningIndicator = (workflowStatus) => (workflowStatus === WORKFLOW_STATUS.PAUSED
+  ? { tone: TONE.MODIFIED, icon: 'approval', label: i18n._t('WorkflowPanel.STATUS_PAUSED', 'Awaiting approval') }
+  : { tone: TONE.WARNING, icon: 'dot', label: i18n._t('WorkflowPanel.STATUS_ACTIVE', 'In Progress') });
 
-  return indicators[workflowStatus] || indicators[WORKFLOW_STATUS.ACTIVE];
-};
-
-const isRejected = (data) => data?.isRejected === true;
-const isPublished = (data) => data?.isPublished === true;
-const isChangedSinceApproval = (data) => data?.isChangedSinceApproval === true;
-
-// What starting a new workflow means in each finished state.
-const restartHint = (rejected, changed) => {
-  if (rejected) {
-    return i18n._t('WorkflowPanel.RESTART_HINT_REJECTED', 'Made the requested changes? Submit the content again:');
-  }
-  if (changed) {
-    return i18n._t(
+/**
+ * How each finished state is shown: its indicator, the bar's colour modifier
+ * and what starting a new workflow would mean.
+ */
+const finishedPresentation = (state) => ({
+  [FINISHED_STATE.CANCELLED]: {
+    tone: TONE.DANGER,
+    icon: 'cross',
+    label: i18n._t('WorkflowPanel.STATUS_CANCELLED', 'Cancelled'),
+    modifier: 'rejected',
+    hint: i18n._t('WorkflowPanel.RESTART_HINT_CANCELLED', 'The workflow was cancelled. Start a new approval:'),
+  },
+  [FINISHED_STATE.REJECTED]: {
+    tone: TONE.DANGER,
+    icon: 'cross',
+    label: i18n._t('WorkflowPanel.REJECTED', 'Rejected'),
+    modifier: 'rejected',
+    hint: i18n._t('WorkflowPanel.RESTART_HINT_REJECTED', 'Made the requested changes? Submit the content again:'),
+  },
+  [FINISHED_STATE.UNDECIDED]: {
+    tone: TONE.MODIFIED,
+    icon: 'dot',
+    label: i18n._t('WorkflowPanel.FINISHED_WITHOUT_APPROVAL', 'Finished without approval'),
+    modifier: '',
+    hint: i18n._t(
+      'WorkflowPanel.RESTART_HINT_UNDECIDED',
+      'The workflow finished without approving the content. Start a new approval:'
+    ),
+  },
+  [FINISHED_STATE.CHANGED]: {
+    tone: TONE.MODIFIED,
+    icon: 'dot',
+    label: i18n._t('WorkflowPanel.NEEDS_APPROVAL', 'Needs a new approval'),
+    modifier: '',
+    hint: i18n._t(
       'WorkflowPanel.RESTART_HINT_CHANGED',
       'The content has changed since it was approved, so it needs a new approval:'
-    );
-  }
-  return i18n._t('WorkflowPanel.RESTART_HINT', 'Start a new approval:');
-};
+    ),
+  },
+  [FINISHED_STATE.PUBLISHED]: {
+    tone: TONE.SUCCESS,
+    icon: 'check',
+    label: i18n._t('WorkflowPanel.PUBLISHED', 'Published'),
+    modifier: 'published',
+    hint: i18n._t('WorkflowPanel.RESTART_HINT', 'Start a new approval:'),
+  },
+  [FINISHED_STATE.APPROVED]: {
+    tone: TONE.SUCCESS,
+    icon: 'check',
+    label: i18n._t('WorkflowPanel.STATUS_COMPLETE', 'Complete'),
+    modifier: 'complete',
+    hint: i18n._t('WorkflowPanel.RESTART_HINT', 'Start a new approval:'),
+  },
+}[state]);
 
-const WorkflowStatusBar = ({ data, onViewDetails, onTransition, onStartWorkflow }) => {
+const TransitionButtons = ({ transitions, onAction }) => transitions.map(([t, isForward]) => (
+  <button
+    key={t.id}
+    name={WORKFLOW_FORM_ACTION.UPDATE}
+    className={`workflow-bar__action-btn workflow-bar__action-btn--${transitionVariant(t, isForward)}`}
+    onClick={(e) => onAction(e.currentTarget, t.id)}
+    type="button"
+  >
+    {t.title}
+  </button>
+));
+
+const RestartRow = ({ hint, workflows, onStartWorkflow }) => (
+  <div className="workflow-bar__actions">
+    <div className="workflow-bar__actions-left">
+      <span className="workflow-bar__restart-hint">{hint}</span>
+    </div>
+    <div className="workflow-bar__actions-right">
+      {workflows.map((wf) => (
+        <button
+          key={wf.id}
+          name={WORKFLOW_FORM_ACTION.START}
+          className={`workflow-bar__action-btn workflow-bar__action-btn--${TRANSITION_VARIANT.PRIMARY}`}
+          onClick={(e) => onStartWorkflow && onStartWorkflow(e.currentTarget, wf.id)}
+          type="button"
+        >
+          {wf.title}
+        </button>
+      ))}
+    </div>
+  </div>
+);
+
+const WorkflowStatusBar = ({
+  data, detailsOpen, onViewDetails, onTransition, onStartWorkflow,
+}) => {
   const [comment, setComment] = useState('');
   const [showComment, setShowComment] = useState(false);
+  const commentRef = useRef(null);
+
+  // The Comment button is replaced by the input, so focus moves with it.
+  useEffect(() => {
+    if (showComment && commentRef.current) {
+      commentRef.current.focus();
+    }
+  }, [showComment]);
 
   if (!data || !data.instanceId) return null;
 
-  const status = statusIndicator(data.workflowStatus);
-  const rejected = isRejected(data);
-  const published = isPublished(data);
-  const changed = isChangedSinceApproval(data);
-  const isFinished = data.workflowStatus === WORKFLOW_STATUS.COMPLETE
-    || data.workflowStatus === WORKFLOW_STATUS.CANCELLED;
+  const finishedState = resolveFinishedState(data);
+  const isFinished = finishedState !== null;
+  const presentation = isFinished ? finishedPresentation(finishedState) : runningIndicator(data.workflowStatus);
+  const barModifier = presentation.modifier ? `workflow-bar--${presentation.modifier}` : '';
 
-  let barModifier = '';
-  if (rejected) {
-    barModifier = 'workflow-bar--rejected';
-  } else if (published) {
-    barModifier = 'workflow-bar--published';
-  } else if (isFinished && !changed) {
-    barModifier = 'workflow-bar--complete';
-  }
+  // A finished workflow's status label already names its state, except when
+  // approved content is waiting to be published.
+  const showCurrent = Boolean(data.current) && (!isFinished || finishedState === FINISHED_STATE.APPROVED);
 
-  let statusLabel = status.label;
-  let statusIcon = status.icon;
-  let statusTone = status.tone;
-
-  if (rejected) {
-    statusLabel = i18n._t('WorkflowPanel.REJECTED', 'Rejected');
-    statusIcon = 'cross';
-    statusTone = TONE.DANGER;
-  } else if (published) {
-    statusLabel = i18n._t('WorkflowPanel.PUBLISHED', 'Published');
-    statusIcon = 'check';
-    statusTone = TONE.SUCCESS;
-  } else if (changed) {
-    statusLabel = i18n._t('WorkflowPanel.NEEDS_APPROVAL', 'Needs a new approval');
-    statusIcon = 'dot';
-    statusTone = TONE.MODIFIED;
-  }
-
-  // The status label already says "Rejected" or "Published".
-  const showCurrent = Boolean(data.current) && !published && !rejected;
-
-  const nextTransitions = data.nextTransitions || [];
-  const backTransitions = data.backTransitions || [];
+  const transitions = [
+    ...(data.nextTransitions || []).map((t) => [t, true]),
+    ...(data.backTransitions || []).map((t) => [t, false]),
+  ];
   const availableWorkflows = data.availableWorkflows || [];
-  const hasActions = !isFinished && (nextTransitions.length > 0 || backTransitions.length > 0);
+  const hasActions = !isFinished && transitions.length > 0;
   const allowCommenting = data.allowCommenting === true;
 
   const handleAction = (button, transitionId) => {
@@ -113,19 +151,13 @@ const WorkflowStatusBar = ({ data, onViewDetails, onTransition, onStartWorkflow 
   };
 
   return (
-    <div className={`workflow-bar ${barModifier}`} role="status" aria-label={i18n._t('WorkflowPanel.STATUS_LABEL', 'Workflow status')}>
-      {/* Top row: status + progress + details */}
+    <section className={`workflow-bar ${barModifier}`} aria-label={i18n._t('WorkflowPanel.STATUS_LABEL', 'Workflow status')}>
       <div className="workflow-bar__top">
         <div className="workflow-bar__left">
-          <span
-            className={`workflow-bar__indicator workflow-bar__indicator--${statusTone}`}
-            aria-hidden="true"
-          >
-            <Icon name={statusIcon} />
+          <span className={`workflow-bar__indicator workflow-bar__indicator--${presentation.tone}`} aria-hidden="true">
+            <Icon name={presentation.icon} />
           </span>
-          <span className="workflow-bar__status">
-            {statusLabel}
-          </span>
+          <span className="workflow-bar__status">{presentation.label}</span>
           {showCurrent && (
             <>
               <span className="workflow-bar__separator" aria-hidden="true">•</span>
@@ -138,8 +170,7 @@ const WorkflowStatusBar = ({ data, onViewDetails, onTransition, onStartWorkflow 
           <StepTracker
             steps={data.steps || []}
             currentIndex={data.currentIndex || 0}
-            compact={false}
-            isRejected={rejected}
+            isRejected={isTurnedDown(finishedState)}
           />
         </div>
 
@@ -154,7 +185,8 @@ const WorkflowStatusBar = ({ data, onViewDetails, onTransition, onStartWorkflow 
               className="workflow-bar__details-btn"
               onClick={onViewDetails}
               type="button"
-              aria-label={i18n._t('WorkflowPanel.VIEW_DETAILS_LABEL', 'View workflow details')}
+              aria-haspopup="dialog"
+              aria-expanded={Boolean(detailsOpen)}
             >
               {i18n._t('WorkflowPanel.VIEW_DETAILS', 'View Details')}
             </button>
@@ -162,12 +194,12 @@ const WorkflowStatusBar = ({ data, onViewDetails, onTransition, onStartWorkflow 
         </div>
       </div>
 
-      {/* Action row: transition buttons below progress */}
       {hasActions && (
         <div className="workflow-bar__actions">
           <div className="workflow-bar__actions-left">
             {allowCommenting && showComment && (
               <input
+                ref={commentRef}
                 className="workflow-bar__comment-input"
                 type="text"
                 placeholder={i18n._t('WorkflowPanel.COMMENT_OPTIONAL', 'Add a comment (optional)…')}
@@ -189,48 +221,15 @@ const WorkflowStatusBar = ({ data, onViewDetails, onTransition, onStartWorkflow 
           </div>
 
           <div className="workflow-bar__actions-right">
-            {[
-              ...nextTransitions.map((t) => [t, true]),
-              ...backTransitions.map((t) => [t, false]),
-            ].map(([t, isForward]) => (
-              <button
-                key={t.id}
-                name={WORKFLOW_FORM_ACTION.UPDATE}
-                className={`workflow-bar__action-btn workflow-bar__action-btn--${transitionVariant(t, isForward)}`}
-                onClick={(e) => handleAction(e.currentTarget, t.id)}
-                type="button"
-              >
-                {t.title}
-              </button>
-            ))}
+            <TransitionButtons transitions={transitions} onAction={handleAction} />
           </div>
         </div>
       )}
 
-      {/* Restart workflow when finished */}
       {isFinished && availableWorkflows.length > 0 && (
-        <div className="workflow-bar__actions">
-          <div className="workflow-bar__actions-left">
-            <span className="workflow-bar__restart-hint">
-              {restartHint(rejected, changed)}
-            </span>
-          </div>
-          <div className="workflow-bar__actions-right">
-            {availableWorkflows.map((wf) => (
-              <button
-                key={wf.id}
-                name={WORKFLOW_FORM_ACTION.START}
-                className={`workflow-bar__action-btn workflow-bar__action-btn--${TRANSITION_VARIANT.PRIMARY}`}
-                onClick={(e) => onStartWorkflow && onStartWorkflow(e.currentTarget, wf.id)}
-                type="button"
-              >
-                {wf.title}
-              </button>
-            ))}
-          </div>
-        </div>
+        <RestartRow hint={presentation.hint} workflows={availableWorkflows} onStartWorkflow={onStartWorkflow} />
       )}
-    </div>
+    </section>
   );
 };
 

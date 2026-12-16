@@ -3,78 +3,116 @@ import i18n from 'i18n';
 import Icon from './Icon';
 import useDomId from '../lib/domId';
 
+const SEARCH_DELAY_MS = 250;
+
+const KEY = Object.freeze({
+  DOWN: 'ArrowDown',
+  UP: 'ArrowUp',
+  ENTER: 'Enter',
+  ESCAPE: 'Escape',
+  BACKSPACE: 'Backspace',
+});
+
 /**
- * Compact, searchable multi-select. Collapsed it shows the chosen items as
- * removable chips plus a search box; focusing/typing reveals a filtered,
- * scrollable option list beneath it.
+ * Searches as the query changes while the menu is open, debounced. Results
+ * also teach the label cache, so chips keep their names.
+ */
+const useAsyncSearch = ({ onSearch, open, query, isAsync, setLabelCache }) => {
+  const [results, setResults] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!isAsync || !open) {
+      return undefined;
+    }
+    setLoading(true);
+    const timer = setTimeout(() => {
+      Promise.resolve(onSearch(query.trim()))
+        .then((res) => {
+          const list = Array.isArray(res) ? res : [];
+          setResults(list);
+          setFailed(false);
+          setLabelCache((cache) => list.reduce((next, o) => ({ ...next, [String(o.id)]: o.name }), cache));
+        })
+        .catch(() => {
+          setResults([]);
+          setFailed(true);
+        })
+        .finally(() => setLoading(false));
+    }, SEARCH_DELAY_MS);
+
+    return () => clearTimeout(timer);
+  }, [query, open, isAsync, onSearch, attempt, setLabelCache]);
+
+  return {
+    results, loading, failed, retry: () => setAttempt((n) => n + 1),
+  };
+};
+
+/**
+ * What the menu says when it has no options to show, which is also announced.
+ */
+const menuMessage = ({
+  loading, failed, count, isAsync, query,
+}) => {
+  if (loading) return i18n._t('WorkflowBuilder.SEARCHING', 'Searching…');
+  if (failed) return i18n._t('WorkflowBuilder.SEARCH_FAILED', 'The search failed.');
+  if (count > 0) {
+    return i18n.inject(i18n._t('WorkflowBuilder.RESULT_COUNT', '{count} results available.'), { count });
+  }
+  return isAsync && query === ''
+    ? i18n._t('WorkflowBuilder.TYPE_TO_SEARCH', 'Type to search')
+    : i18n._t('WorkflowBuilder.NO_MATCHES', 'No matches');
+};
+
+/**
+ * Searchable multi-select following the ARIA combobox pattern: the search box
+ * keeps focus while Arrow keys move through the options, Enter picks or
+ * unpicks one, and Escape or leaving the field closes the menu. The chosen
+ * items show as removable chips, and the menu's state is announced.
  *
  * Two modes:
- *  - Static: pass `options` (id => label). Filtering happens client-side. Use
- *    for small, bounded lists (e.g. groups).
- *  - Async: pass `onSearch(term) => Promise<[{id, name}]>`. Options are fetched
- *    on demand (debounced) so large lists (e.g. users on a big site) never load
- *    up front. Pass `labels` (id => name) so already-selected items still show
- *    their names as chips.
+ *  - Static: pass `options` (id => label), filtered in the browser. For small,
+ *    bounded lists such as groups.
+ *  - Async: pass `onSearch(term) => Promise<[{id, name}]>`; a rejected promise
+ *    shows an error with a retry. Pass `labels` (id => name) so items already
+ *    chosen show their names.
  *
- * Fully React-controlled (unlike a native <select multiple>, which the CMS
- * auto-enhances and desyncs from React state).
- *
- * Pass `inputId` so an external <FieldLabel htmlFor> can label the search box.
+ * Pass `inputId` so an external <FieldLabel htmlFor> labels the search box.
  */
-export default function MultiSelect({ options, value, onChange, placeholder, onSearch, labels, inputId }) {
+export default function MultiSelect({
+  options, value, onChange, placeholder, onSearch, labels, inputId,
+}) {
   const isAsync = typeof onSearch === 'function';
   const selected = (value || []).map(String);
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
-  const [results, setResults] = useState([]);
-  const [loading, setLoading] = useState(false);
-  // Async label cache: seeded from `labels`, augmented by search results, so
-  // chips always show a name even for ids not in the current results.
+  const [activeIndex, setActiveIndex] = useState(-1);
   const [labelCache, setLabelCache] = useState({});
-  const ref = useRef(null);
-  const timer = useRef(null);
-  const optionIdBase = useDomId('wf-ms');
+  const rootRef = useRef(null);
+  const inputRef = useRef(null);
+  const idBase = useDomId('wf-ms');
+  const listId = `${idBase}-list`;
+  const search = useAsyncSearch({
+    onSearch, open, query, isAsync, setLabelCache,
+  });
 
-  useEffect(() => {
-    const onDocMouseDown = (e) => {
-      if (ref.current && !ref.current.contains(e.target)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDocMouseDown);
-    return () => document.removeEventListener('mousedown', onDocMouseDown);
-  }, []);
-
-  // Seed the label cache from the labels prop (keeping any learned labels).
   useEffect(() => {
     if (labels) {
       setLabelCache((cache) => ({ ...labels, ...cache }));
     }
   }, [labels]);
 
-  // Debounced async search whenever the dropdown is open and the query changes.
+  const q = query.trim().toLowerCase();
+  const menuOptions = isAsync
+    ? search.results.map((o) => [String(o.id), o.name])
+    : Object.entries(options || {}).filter(([, name]) => !q || String(name).toLowerCase().includes(q));
+
   useEffect(() => {
-    if (!isAsync || !open) {
-      return undefined;
-    }
-    clearTimeout(timer.current);
-    setLoading(true);
-    timer.current = setTimeout(() => {
-      Promise.resolve(onSearch(query.trim()))
-        .then((res) => {
-          const list = Array.isArray(res) ? res : [];
-          setResults(list);
-          setLabelCache((cache) => {
-            const next = { ...cache };
-            list.forEach((o) => { next[String(o.id)] = o.name; });
-            return next;
-          });
-        })
-        .catch(() => setResults([]))
-        .finally(() => setLoading(false));
-    }, 250);
-    return () => clearTimeout(timer.current);
-  }, [query, open, isAsync, onSearch]);
+    setActiveIndex(-1);
+  }, [query, open, menuOptions.length]);
 
   if (!isAsync && Object.keys(options || {}).length === 0) {
     return (
@@ -83,31 +121,70 @@ export default function MultiSelect({ options, value, onChange, placeholder, onS
   }
 
   const labelFor = (id) => {
-    if (isAsync) {
-      return labelCache[String(id)] !== undefined ? labelCache[String(id)] : id;
-    }
-    return options[id] !== undefined ? options[id] : id;
+    const source = isAsync ? labelCache : options;
+    return source[String(id)] !== undefined ? source[String(id)] : id;
   };
 
   const emit = (ids) => onChange(ids.map((v) => parseInt(v, 10)));
   const toggle = (id) => {
     const set = new Set(selected);
-    if (set.has(String(id))) { set.delete(String(id)); } else { set.add(String(id)); }
+    if (set.has(String(id))) {
+      set.delete(String(id));
+    } else {
+      set.add(String(id));
+    }
     emit(Array.from(set));
-    // A pick completes the search, so the box is ready for the next one.
     setQuery('');
   };
-  const remove = (id) => emit(selected.filter((s) => s !== String(id)));
+  const remove = (id) => {
+    emit(selected.filter((s) => s !== String(id)));
+    inputRef.current?.focus();
+  };
 
-  const q = query.trim().toLowerCase();
-  const menuOptions = isAsync
-    ? results.map((o) => [String(o.id), o.name])
-    : Object.entries(options).filter(([, name]) => !q || String(name).toLowerCase().includes(q));
+  const optionId = (index) => `${idBase}-option-${index}`;
+  const showOptions = !search.loading && !search.failed && menuOptions.length > 0;
+
+  const moveActive = (step) => {
+    setOpen(true);
+    if (menuOptions.length === 0) return;
+    setActiveIndex((index) => (index + step + menuOptions.length) % menuOptions.length);
+  };
+
+  const handleKeyDown = (event) => {
+    if (event.key === KEY.DOWN || event.key === KEY.UP) {
+      event.preventDefault();
+      moveActive(event.key === KEY.DOWN ? 1 : -1);
+    } else if (event.key === KEY.ENTER) {
+      // Enter must never submit the CMS edit form from here.
+      event.preventDefault();
+      if (open && showOptions && activeIndex >= 0) {
+        toggle(menuOptions[activeIndex][0]);
+      }
+    } else if (event.key === KEY.ESCAPE && open) {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    } else if (event.key === KEY.BACKSPACE && query === '' && selected.length > 0) {
+      remove(selected[selected.length - 1]);
+    }
+  };
+
+  const handleBlur = (event) => {
+    if (!rootRef.current || !rootRef.current.contains(event.relatedTarget)) {
+      setOpen(false);
+    }
+  };
+
+  const message = menuMessage({
+    loading: search.loading, failed: search.failed, count: menuOptions.length, isAsync, query: q,
+  });
 
   return (
-    <div className={`wf-ms ${open ? 'wf-ms--open' : ''}`} ref={ref}>
-      <div className="wf-ms__control" onClick={() => setOpen(true)} role="presentation">
-        {selected.length === 0 && !query && <span className="wf-ms__placeholder">{i18n._t('WorkflowBuilder.NONE_SELECTED', 'None selected')}</span>}
+    <div className={`wf-ms ${open ? 'wf-ms--open' : ''}`} ref={rootRef} onBlur={handleBlur}>
+      <div className="wf-ms__control" onClick={() => inputRef.current?.focus()} role="presentation">
+        {selected.length === 0 && !query && (
+          <span className="wf-ms__placeholder">{i18n._t('WorkflowBuilder.NONE_SELECTED', 'None selected')}</span>
+        )}
         {selected.map((id) => (
           <span className="wf-ms__chip" key={id}>
             {labelFor(id)}
@@ -122,41 +199,67 @@ export default function MultiSelect({ options, value, onChange, placeholder, onS
           </span>
         ))}
         <input
+          ref={inputRef}
           id={inputId}
           className="wf-ms__input"
           type="text"
+          role="combobox"
+          aria-expanded={open}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={open && showOptions && activeIndex >= 0 ? optionId(activeIndex) : undefined}
+          autoComplete="off"
           value={query}
           onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
           onFocus={() => setOpen(true)}
+          onKeyDown={handleKeyDown}
           placeholder={selected.length === 0
             ? (placeholder || i18n._t('WorkflowBuilder.SEARCH', 'Search…'))
             : i18n._t('WorkflowBuilder.ADD_MORE', 'Add more…')}
         />
       </div>
 
-      {open && (
-        <div className="wf-ms__menu">
-          {loading && <div className="wf-ms__empty">{i18n._t('WorkflowBuilder.SEARCHING', 'Searching…')}</div>}
-          {!loading && menuOptions.length === 0 && (
-            <div className="wf-ms__empty">
-              {isAsync && q === ''
-                ? i18n._t('WorkflowBuilder.TYPE_TO_SEARCH', 'Type to search')
-                : i18n._t('WorkflowBuilder.NO_MATCHES', 'No matches')}
-            </div>
-          )}
-          {!loading && menuOptions.map(([id, name]) => (
-            <label className="wf-ms__option" key={id} htmlFor={`${optionIdBase}-${id}`}>
-              <input
-                id={`${optionIdBase}-${id}`}
-                type="checkbox"
-                checked={selected.includes(String(id))}
-                onChange={() => toggle(id)}
-              />
-              <span>{name}</span>
-            </label>
-          ))}
-        </div>
-      )}
+      <div className="wf-ms__status" role="status" aria-live="polite">{open ? message : ''}</div>
+
+      <div className="wf-ms__menu" hidden={!open}>
+        <ul className="wf-ms__list" id={listId} role="listbox" aria-multiselectable="true" hidden={!showOptions}>
+          {showOptions && menuOptions.map(([id, name], index) => {
+            const isSelected = selected.includes(String(id));
+            return (
+              <li
+                key={id}
+                id={optionId(index)}
+                role="option"
+                aria-selected={isSelected}
+                className={`wf-ms__option ${index === activeIndex ? 'wf-ms__option--active' : ''}`}
+                // Picking with the mouse keeps focus in the search box.
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => toggle(id)}
+              >
+                <span className={`wf-ms__check ${isSelected ? 'wf-ms__check--on' : ''}`} aria-hidden="true">
+                  {isSelected && <Icon name="check" />}
+                </span>
+                <span className="wf-ms__option-label">{name}</span>
+              </li>
+            );
+          })}
+        </ul>
+        {!showOptions && (
+          <div className="wf-ms__empty">
+            <span>{message}</span>
+            {search.failed && (
+              <button
+                type="button"
+                className="wf-ms__retry"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={search.retry}
+              >
+                {i18n._t('WorkflowBuilder.TRY_AGAIN', 'Try again')}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

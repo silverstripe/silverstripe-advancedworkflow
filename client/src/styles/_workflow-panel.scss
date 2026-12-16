@@ -38,7 +38,15 @@ $wf-transition-normal: 0.25s ease;
   &--error {
     @include wf-alert($cms-bg-dark, $cms-border-default, $cms-alert-danger-text);
 
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: rem(12);
     padding: rem(12);
+  }
+
+  &__retry {
+    @include wf-btn-outline;
   }
 }
 
@@ -223,6 +231,9 @@ $wf-transition-normal: 0.25s ease;
   flex-wrap: nowrap;
   align-items: center;
   min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 
   &--full {
     .workflow-tracker__step {
@@ -252,16 +263,15 @@ $wf-transition-normal: 0.25s ease;
       .workflow-tracker__step--rejected,
       :last-child
     ) .workflow-tracker__label {
-      position: absolute;
-      overflow: hidden;
-      width: rem(1);
-      height: rem(1);
-      clip-path: inset(50%);
-      white-space: nowrap;
+      @include wf-visually-hidden;
     }
   }
 
   &--compact {
+    .workflow-tracker__label {
+      @include wf-visually-hidden;
+    }
+
     .workflow-tracker__dot {
       width: $wf-tracker-dot-size-compact;
       height: $wf-tracker-dot-size-compact;
@@ -334,6 +344,16 @@ $wf-transition-normal: 0.25s ease;
   &__label {
     color: $cms-text-default;
     transition: color $cms-transition-fast;
+  }
+
+  &__state {
+    @include wf-visually-hidden;
+  }
+
+  &__group {
+    display: flex;
+    align-items: center;
+    min-width: 0;
   }
 
   &__connector {

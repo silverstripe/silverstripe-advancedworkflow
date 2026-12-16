@@ -3,6 +3,10 @@ import { renderToString } from 'react-dom/server';
 import StageCard from '../src/components/StageCard';
 import WorkflowBuilder from '../src/components/WorkflowBuilder';
 import WorkflowStatusBar from '../src/components/WorkflowStatusBar';
+import StepTracker from '../src/components/StepTracker';
+import MultiSelect from '../src/components/MultiSelect';
+import StepEditor from '../src/components/StepEditor';
+import BuilderStepSection from '../src/components/BuilderStepSection';
 import { buildStages, STEP_TYPES } from '../src/lib/workflowStages';
 import useDomId from '../src/lib/domId';
 
@@ -99,5 +103,146 @@ describe('finished workflow status', () => {
     const data = finished({ isRejected: true, availableWorkflows: [{ id: 3, title: 'Submit for review' }] });
 
     expect(renderToString(<WorkflowStatusBar data={data} />)).toContain('Submit the content again');
+  });
+});
+
+describe('accessible markup', () => {
+  const trackerSteps = [
+    { id: 'submitted', title: 'Submitted', status: 'completed' },
+    { id: 'review', title: 'Review', status: 'active' },
+    { id: 'outcome', title: 'Approved', status: 'pending' },
+  ];
+
+  it.each([false, true])('renders the tracker as a named ordered list (compact: %p)', (compact) => {
+    const html = renderToString(<StepTracker steps={trackerSteps} currentIndex={1} compact={compact} />);
+
+    expect(html).toContain('<ol');
+    expect(html).toContain('aria-label="Workflow progress"');
+    expect(html.match(/<li/g)).toHaveLength(3);
+    expect(html.match(/aria-current="step"/g)).toHaveLength(1);
+    expect(html).toContain(', Current step');
+    expect(html).toContain(', Completed');
+    expect(html).not.toContain('progressbar');
+  });
+
+  it('gives View Details an accessible name that matches its text', () => {
+    const html = renderToString(
+      <WorkflowStatusBar data={{ instanceId: 1, workflowStatus: 'Paused', steps: [], canViewDetails: true }} detailsOpen={false} />
+    );
+
+    expect(html).toMatch(/<button[^>]*aria-haspopup="dialog"[^>]*>View Details<\/button>/);
+    expect(html).not.toContain('View workflow details');
+  });
+
+  it('selects stage steps with native buttons, not a button role', () => {
+    const html = renderToString(
+      <StageCard
+        stage={reviewStage()}
+        number={1}
+        selectedId="2"
+        stepTitle={() => 'Reject changes'}
+        onSelectStep={() => {}}
+        onAddSupport={() => {}}
+        onRemoveSupport={() => {}}
+        onRemoveStage={() => {}}
+      />
+    );
+
+    expect(html).not.toContain('role="button"');
+    expect(html).not.toContain('aria-pressed');
+    expect(html.match(/aria-current="true"/g)).toHaveLength(1);
+    expect(html).toContain('Remove &quot;Assign reviewers&quot; from the stage');
+  });
+
+  it('offers no remove buttons for steps the editor cannot delete', () => {
+    const html = renderToString(
+      <StageCard
+        stage={reviewStage()}
+        number={1}
+        selectedId={null}
+        stepTitle={() => ''}
+        canRemove={() => false}
+        onSelectStep={() => {}}
+        onAddSupport={() => {}}
+        onRemoveSupport={() => {}}
+        onRemoveStage={() => {}}
+      />
+    );
+
+    expect(html).not.toContain('wf-builder__substep-remove');
+    expect(html).not.toContain('wf-builder__stage-remove');
+  });
+
+  it('renders the step sections as buttons with the selected one current', () => {
+    const steps = [{ id: '9', title: 'Reject changes', type: STEP_TYPES.CANCEL }];
+    const html = renderToString(
+      <BuilderStepSection modifier="reject" label="Rejection path" help="" steps={steps} selectedId="9" onSelect={() => {}} />
+    );
+
+    expect(html).toMatch(/<button[^>]*aria-current="true"/);
+  });
+
+  it('renders the multi-select as a closed combobox', () => {
+    const html = renderToString(
+      <MultiSelect inputId="groups" options={{ 1: 'Editors' }} value={[]} onChange={() => {}} />
+    );
+
+    expect(html).toContain('role="combobox"');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('role="listbox"');
+    expect(html).toContain('role="status"');
+  });
+});
+
+describe('notify step sender', () => {
+  const notify = { id: '2', title: 'Notify reviewers', type: STEP_TYPES.NOTIFICATION, config: {}, transitions: [] };
+  const render = (requiresSender) => renderToString(
+    <StepEditor
+      step={notify}
+      steps={[notify]}
+      isManaged
+      requiresSender={requiresSender}
+      canRemove
+      fieldId={(...parts) => parts.join('-')}
+      renderPicker={() => null}
+      onChange={() => {}}
+      onRemove={() => {}}
+    />
+  );
+
+  it('requires a From address when the site has no default sender', () => {
+    const html = render(true);
+
+    expect(html).toContain('aria-required="true"');
+    expect(html).toContain('aria-invalid="true"');
+    expect(html).toContain('This field is required.');
+  });
+
+  it('leaves the From address optional otherwise', () => {
+    const html = render(false);
+
+    expect(html).not.toContain('aria-required');
+    expect(html).toContain('default address');
+  });
+});
+
+describe('finished states', () => {
+  const finished = (extra) => ({ instanceId: 1, workflowStatus: 'Complete', steps: [], ...extra });
+  const offer = { availableWorkflows: [{ id: 3, title: 'Submit for review' }] };
+
+  it('reports a workflow that finished without a decision', () => {
+    const html = renderToString(<WorkflowStatusBar data={finished({ ...offer, isUndecided: true })} />);
+
+    expect(html).toContain('Finished without approval');
+    expect(html).toContain('without approving the content');
+    expect(html).not.toContain('workflow-bar--complete');
+  });
+
+  it('reports a cancelled workflow in the rejection style', () => {
+    const html = renderToString(<WorkflowStatusBar data={finished({ ...offer, workflowStatus: 'Cancelled', isCancelled: true })} />);
+
+    expect(html).toContain('Cancelled');
+    expect(html).toContain('workflow-bar--rejected');
+    expect(html).toContain('was cancelled');
   });
 });

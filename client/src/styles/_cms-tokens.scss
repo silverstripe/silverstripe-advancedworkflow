@@ -51,7 +51,9 @@ $cms-border-default: #d4dbe5;
 $cms-border-dark: #c8d0dd;
 $cms-border-light: #e1e5ed;
 $cms-border-input: $cms-grey-200;
-$cms-border-focus: #66afe9;
+// The styleguide's focus blue (#66afe9) is 2.4:1 on white; focus indicators
+// need 3:1 (WCAG 1.4.11), so the link blue is used instead.
+$cms-border-focus: $cms-text-link;
 $cms-border-outline: $cms-grey-400;
 
 // Buttons

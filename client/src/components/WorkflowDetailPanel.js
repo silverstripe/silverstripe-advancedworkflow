@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useRef } from 'react';
 import i18n from 'i18n';
 import StepTracker from './StepTracker';
 import ActivityFeed from './ActivityFeed';
@@ -6,29 +6,27 @@ import Icon from './Icon';
 import FieldLabel from './FieldLabel';
 import { WORKFLOW_FORM_ACTION } from '../lib/cmsForm';
 import { transitionVariant } from '../lib/transitionVariant';
+import useDialogFocus from '../lib/useDialogFocus';
+import { FINISHED_STATE, isTurnedDown, resolveFinishedState } from '../lib/workflowState';
+
+const finishedNotice = (state) => ({
+  [FINISHED_STATE.REJECTED]: i18n._t('WorkflowPanel.WAS_REJECTED', 'This workflow was rejected.'),
+  [FINISHED_STATE.CANCELLED]: i18n._t('WorkflowPanel.WAS_CANCELLED', 'This workflow was cancelled.'),
+  [FINISHED_STATE.UNDECIDED]: i18n._t(
+    'WorkflowPanel.WAS_UNDECIDED',
+    'This workflow finished without approving the content.'
+  ),
+}[state] || i18n._t('WorkflowPanel.IS_COMPLETE', 'This workflow is complete.'));
 
 const WorkflowDetailPanel = ({ data, onClose, onTransition }) => {
   const [comment, setComment] = useState('');
   const panelRef = useRef(null);
 
-  const isWorkflowRejected = data?.isRejected === true;
+  const finishedState = resolveFinishedState(data);
+  const isFinished = finishedState !== null;
+  const isWorkflowRejected = isTurnedDown(finishedState);
 
-  const isFinished = data?.workflowStatus === 'Complete' || data?.workflowStatus === 'Cancelled';
-
-  useEffect(() => {
-    if (panelRef.current) {
-      panelRef.current.focus();
-    }
-
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  useDialogFocus(panelRef, onClose);
 
   const handleTransition = (button, transitionId) => {
     onTransition(button, transitionId, comment);
@@ -48,7 +46,7 @@ const WorkflowDetailPanel = ({ data, onClose, onTransition }) => {
         ref={panelRef}
         tabIndex={-1}
         role="dialog"
-        aria-label={i18n._t('WorkflowPanel.DETAILS_LABEL', 'Workflow details')}
+        aria-labelledby="workflow-detail-title"
         aria-modal="true"
       >
         {/* Header */}
@@ -60,11 +58,8 @@ const WorkflowDetailPanel = ({ data, onClose, onTransition }) => {
             >
               <Icon name={isWorkflowRejected ? 'cross' : 'dot'} />
             </span>
-            <h3>
-              {isWorkflowRejected
-                ? i18n._t('WorkflowPanel.REJECTED', 'Rejected')
-                : (data.current || i18n._t('WorkflowPanel.WORKFLOW', 'Workflow'))}
-              {isFinished && !isWorkflowRejected && ` ${i18n._t('WorkflowPanel.COMPLETE_SUFFIX', '(Complete)')}`}
+            <h3 id="workflow-detail-title">
+              {data.current || i18n._t('WorkflowPanel.WORKFLOW', 'Workflow')}
             </h3>
           </div>
           <button
@@ -79,11 +74,10 @@ const WorkflowDetailPanel = ({ data, onClose, onTransition }) => {
 
         {/* Content */}
         <div className="workflow-detail__body">
-          {/* Rejection notice */}
           {isWorkflowRejected && (
             <div className="workflow-detail__section workflow-detail__notice workflow-detail__notice--rejected">
-              <strong>{i18n._t('WorkflowPanel.WAS_REJECTED', 'This workflow was rejected.')}</strong>
-              {data.history && data.history.length > 0 && data.history[0].author && (
+              <strong>{finishedNotice(finishedState)}</strong>
+              {finishedState === FINISHED_STATE.REJECTED && data.history?.[0]?.author && (
                 <p>
                   {i18n.inject(
                     i18n._t('WorkflowPanel.REJECTED_BY', 'By {author} on {date}'),
@@ -94,10 +88,9 @@ const WorkflowDetailPanel = ({ data, onClose, onTransition }) => {
             </div>
           )}
 
-          {/* Completed notice */}
           {isFinished && !isWorkflowRejected && (
             <div className="workflow-detail__section workflow-detail__notice workflow-detail__notice--complete">
-              <strong>{i18n._t('WorkflowPanel.IS_COMPLETE', 'This workflow is complete.')}</strong>
+              <strong>{finishedNotice(finishedState)}</strong>
             </div>
           )}
           {/* Assignment */}

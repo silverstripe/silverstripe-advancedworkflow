@@ -3,10 +3,23 @@ import i18n from 'i18n';
 import WorkflowStatusBar from './WorkflowStatusBar';
 import WorkflowDetailPanel from './WorkflowDetailPanel';
 import Icon from './Icon';
-import { classifyWorkflowResponse, RESPONSE_NOT_APPLICABLE, RESPONSE_OK } from '../lib/workflowResponse';
+import {
+  classifyWorkflowResponse,
+  RESPONSE_DENIED,
+  RESPONSE_FAILED,
+  RESPONSE_NOT_APPLICABLE,
+  RESPONSE_OK,
+} from '../lib/workflowResponse';
 import submitWorkflowAction, { WORKFLOW_FORM_ACTION, WORKFLOW_FORM_FIELD } from '../lib/cmsForm';
 import { TRANSITION_VARIANT } from '../lib/transitionVariant';
 import { ENDPOINT, getJson } from '../lib/api';
+
+const loadErrorMessage = (outcome) => (outcome === RESPONSE_DENIED
+  ? i18n._t(
+    'WorkflowPanel.LOAD_DENIED',
+    'Your session may have expired, so the workflow status could not be loaded. Reload the page to sign in again.'
+  )
+  : i18n._t('WorkflowPanel.LOAD_ERROR', 'Unable to load workflow status.'));
 
 const WorkflowPanel = ({ recordID, className }) => {
   const [data, setData] = useState(null);
@@ -20,17 +33,12 @@ const WorkflowPanel = ({ recordID, className }) => {
       .then(({ status, data: result }) => {
         const outcome = classifyWorkflowResponse(status);
 
-        if (outcome === RESPONSE_NOT_APPLICABLE) return null;
-        if (outcome !== RESPONSE_OK) throw new Error(`Failed to load workflow data (${status})`);
-
-        return result;
+        setData(outcome === RESPONSE_OK ? result : null);
+        setError(outcome === RESPONSE_OK || outcome === RESPONSE_NOT_APPLICABLE ? null : outcome);
       })
-      .then((result) => {
-        setData(result);
-        setError(null);
-      })
-      .catch((err) => {
-        setError(err.message);
+      .catch(() => {
+        setData(null);
+        setError(RESPONSE_FAILED);
       })
       .finally(() => {
         setLoading(false);
@@ -63,7 +71,12 @@ const WorkflowPanel = ({ recordID, className }) => {
   if (error) {
     return (
       <div className="workflow-panel workflow-panel--error" role="alert">
-        <span>{i18n._t('WorkflowPanel.LOAD_ERROR', 'Unable to load workflow status.')}</span>
+        <span>{loadErrorMessage(error)}</span>
+        {error === RESPONSE_FAILED && (
+          <button type="button" className="workflow-panel__retry" onClick={load}>
+            {i18n._t('WorkflowPanel.TRY_AGAIN', 'Try again')}
+          </button>
+        )}
       </div>
     );
   }
@@ -107,6 +120,7 @@ const WorkflowPanel = ({ recordID, className }) => {
     <div className="workflow-panel">
       <WorkflowStatusBar
         data={data}
+        detailsOpen={detailOpen}
         onViewDetails={() => setDetailOpen(true)}
         onTransition={handleTransition}
         onStartWorkflow={handleStartWorkflow}

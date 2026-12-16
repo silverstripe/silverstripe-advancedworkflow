@@ -11,11 +11,7 @@ export const ENDPOINT = Object.freeze({
   SEARCH_USERS: 'searchUsers',
   WORKFLOW_DATA: 'workflowData',
   LOAD_DEFINITION: 'loadDefinition',
-  SAVE_WORKFLOW: 'saveWorkflow',
 });
-
-const SECURITY_TOKEN_KEY = 'SecurityID';
-const SECURITY_TOKEN_HEADER = 'X-SecurityID';
 
 /**
  * @param {string} endpoint One of ENDPOINT.
@@ -51,20 +47,3 @@ export const getJson = async (endpoint, params = {}) => {
 
   return { ok: response.ok, status: response.status, data };
 };
-
-/**
- * POST JSON to an endpoint with the CMS security token.
- *
- * @param {string} endpoint One of ENDPOINT.
- * @param {*} body
- * @returns {Promise<Response>}
- */
-export const postJson = (endpoint, body) => fetch(endpointUrl(endpoint), {
-  method: 'POST',
-  credentials: 'same-origin',
-  headers: {
-    'Content-Type': 'application/json',
-    [SECURITY_TOKEN_HEADER]: Config.get(SECURITY_TOKEN_KEY),
-  },
-  body: JSON.stringify(body),
-});

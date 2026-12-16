@@ -30,10 +30,14 @@ export const transitionTypes = () => [
  * Config editors for a step type. `input` drives how the field renders;
  * `source` (groups|users) pulls options from workflowMeta.
  *
+ * A field with `required` must not be left empty.
+ *
  * @param {string} type One of STEP_TYPES.
+ * @param {{requiresSender?: boolean}} [site] What the site needs: `requiresSender`
+ *   when it has no default address to send email from.
  * @returns {Array<Object>|null}
  */
-export const configFieldsFor = (type) => {
+export const configFieldsFor = (type, { requiresSender = false } = {}) => {
   const fields = {
     [STEP_TYPES.APPROVAL]: [
       {
@@ -55,7 +59,18 @@ export const configFieldsFor = (type) => {
         input: 'text',
         help: i18n._t('WorkflowBuilder.FIELD_EMAIL_SUBJECT_HELP', 'Supports variables like $Context.Title.'),
       },
-      { key: 'emailFrom', label: i18n._t('WorkflowBuilder.FIELD_EMAIL_FROM', 'From address'), input: 'text' },
+      {
+        key: 'emailFrom',
+        label: i18n._t('WorkflowBuilder.FIELD_EMAIL_FROM', 'From address'),
+        input: 'email',
+        required: requiresSender,
+        help: requiresSender
+          ? i18n._t(
+            'WorkflowBuilder.FIELD_EMAIL_FROM_REQUIRED_HELP',
+            'Required: the site has no default address to send email from.'
+          )
+          : i18n._t('WorkflowBuilder.FIELD_EMAIL_FROM_HELP', 'Leave empty to use the site\'s default address.'),
+      },
       { key: 'emailTemplate', label: i18n._t('WorkflowBuilder.FIELD_EMAIL_BODY', 'Email body'), input: 'textarea' },
     ],
     [STEP_TYPES.ASSIGN]: [

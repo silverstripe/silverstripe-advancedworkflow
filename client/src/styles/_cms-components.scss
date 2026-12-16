@@ -16,6 +16,16 @@ $cms-transition-fast: 0.15s ease;
   }
 }
 
+// Hidden on screen but still read by assistive technology.
+@mixin wf-visually-hidden {
+  position: absolute;
+  overflow: hidden;
+  width: rem(1);
+  height: rem(1);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 // Body/Default body text.
 @mixin wf-body-text {
   font-family: $cms-font-family;
@@ -31,7 +41,7 @@ $cms-transition-fast: 0.15s ease;
   line-height: rem(20);
   letter-spacing: rem(0.5);
   text-transform: uppercase;
-  color: $cms-grey-500;
+  color: $cms-text-light;
 }
 
 // Shared shape of every CMS button.
@@ -143,7 +153,7 @@ $cms-transition-fast: 0.15s ease;
   transition: border-color $cms-transition-fast, box-shadow $cms-transition-fast;
 
   &::placeholder {
-    color: $cms-grey-400;
+    color: $cms-text-light;
     font-style: italic;
   }
 

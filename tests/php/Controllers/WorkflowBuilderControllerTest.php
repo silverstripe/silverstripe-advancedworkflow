@@ -168,13 +168,13 @@ class WorkflowBuilderControllerTest extends FunctionalTest
     {
         $response = $this->getWorkflowData('1', 'SilverStripe\\\\CMS\\\\Model\\\\SiteTree');
 
-        $this->assertSame(400, $response->getStatusCode());
+        $this->assertSame(404, $response->getStatusCode());
         $this->assertSame('Unknown ClassName', $this->decode($response)['error']);
     }
 
     public function testWorkflowDataRejectsNonDataObjectClassName(): void
     {
-        $this->assertSame(400, $this->getWorkflowData('1', WorkflowBuilderControllerTest::class)->getStatusCode());
+        $this->assertSame(404, $this->getWorkflowData('1', WorkflowBuilderControllerTest::class)->getStatusCode());
     }
 
     public function testWorkflowDataRejectsMissingParameters(): void
