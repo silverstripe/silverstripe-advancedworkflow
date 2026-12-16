@@ -23,6 +23,8 @@ use Symbiote\AdvancedWorkflow\DataObjects\WorkflowInstance;
 use Symbiote\AdvancedWorkflow\Enum\WorkflowOutcome;
 use Symbiote\AdvancedWorkflow\Services\WorkflowApprovalService;
 use Symbiote\AdvancedWorkflow\Services\WorkflowService;
+use Symbiote\AdvancedWorkflow\Tests\Services\WorkflowApprovalServiceTest\ApprovalTestBlock;
+use Symbiote\AdvancedWorkflow\Tests\Services\WorkflowApprovalServiceTest\ApprovalTestPage;
 
 /**
  * WorkflowService.enable_workflow_panel switches pages between the classic
@@ -34,6 +36,11 @@ use Symbiote\AdvancedWorkflow\Services\WorkflowService;
 class WorkflowApplicableTest extends FunctionalTest
 {
     protected $usesDatabase = true;
+
+    protected static $extra_dataobjects = [
+        ApprovalTestPage::class,
+        ApprovalTestBlock::class,
+    ];
 
     private CMSPageEditController $controller;
 
@@ -224,6 +231,34 @@ class WorkflowApplicableTest extends FunctionalTest
         $this->assertNull($this->liveTitle());
     }
 
+    public function testAuthorCannotPublishAnOwnedRecordChangedSinceTheApproval(): void
+    {
+        $this->enablePanel();
+        $page = ApprovalTestPage::create([
+            'Title' => 'Page with blocks',
+            'WorkflowDefinitionID' => $this->definition->ID,
+        ]);
+        $page->write();
+        $block = ApprovalTestBlock::create(['Content' => 'Approved', 'PageID' => $page->ID]);
+        $block->write();
+        $page->publishRecursive();
+        $this->approve($page);
+        $this->createAuthor();
+
+        $block->Content = 'Not approved';
+        $block->write();
+
+        try {
+            ApprovalTestPage::get()->byID($page->ID)->publishRecursive();
+            $this->fail('An unapproved block must not be published');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString('changed since it was approved', $exception->getMessage());
+        }
+
+        $liveBlock = Versioned::get_by_stage(ApprovalTestBlock::class, Versioned::LIVE)->byID($block->ID);
+        $this->assertSame('Approved', $liveBlock->Content);
+    }
+
     public function testEditingAndPublishingInOneClickDoesNotPublishTheEdit(): void
     {
         $this->controller->popCurrent();
@@ -284,14 +319,22 @@ class WorkflowApplicableTest extends FunctionalTest
      */
     private function approvePage(): void
     {
+        $this->approve($this->page);
+    }
+
+    /**
+     * Record a completed, approved workflow covering a page's current content.
+     */
+    private function approve(SiteTree $page): void
+    {
         $instance = WorkflowInstance::create([
             'Title' => 'Completed review',
             'WorkflowStatus' => WorkflowInstance::STATUS_COMPLETE,
-            'TargetClass' => SiteTree::class,
-            'TargetID' => $this->page->ID,
+            'TargetClass' => $page->ClassName,
+            'TargetID' => $page->ID,
             'DefinitionID' => $this->definition->ID,
             'Outcome' => WorkflowOutcome::Approved->value,
-            'ContentSignature' => WorkflowApprovalService::create()->contentSignature($this->page),
+            'ContentSignature' => WorkflowApprovalService::create()->contentSignature($page),
         ]);
         $instance->write();
     }

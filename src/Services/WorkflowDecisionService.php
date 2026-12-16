@@ -75,17 +75,19 @@ class WorkflowDecisionService
         $decisions = $this->decisionsFor($runs, $graph);
         $lastDecision = null;
         $cancelledAfterDecision = false;
+        $unpublishedAfterDecision = false;
 
         foreach ($runs as $run) {
-            if ($graph->getStepType((int)$run->BaseActionID) === WorkflowStepType::Cancel) {
-                $cancelledAfterDecision = true;
-            }
+            $stepType = $graph->getStepType((int)$run->BaseActionID);
+            $cancelledAfterDecision = $cancelledAfterDecision || $stepType === WorkflowStepType::Cancel;
+            $unpublishedAfterDecision = $unpublishedAfterDecision || $stepType === WorkflowStepType::Unpublish;
 
             $decision = $decisions[(int)$run->ID]['decision'] ?? null;
 
             if ($decision !== null) {
                 $lastDecision = $decision;
                 $cancelledAfterDecision = false;
+                $unpublishedAfterDecision = false;
             }
         }
 
@@ -93,7 +95,8 @@ class WorkflowDecisionService
             return WorkflowOutcome::Rejected;
         }
 
-        return $lastDecision === WorkflowTransitionDecision::Approve
+        // Approving a request to take content down is not approval to publish it.
+        return $lastDecision === WorkflowTransitionDecision::Approve && !$unpublishedAfterDecision
             ? WorkflowOutcome::Approved
             : WorkflowOutcome::Undecided;
     }

@@ -355,6 +355,27 @@ class WorkflowApplicable extends Extension
      */
     protected function onBeforePublish(): void
     {
+        $this->assertPublishingApprovedContent();
+    }
+
+    /**
+     * A recursive publish only publishes the record itself when its own row
+     * changed, so edits to owned records (such as blocks) are checked here,
+     * before anything in the change set goes live.
+     *
+     * @throws ValidationException When the content changed since it was approved.
+     */
+    protected function onBeforePublishRecursive(?DataObject $original): void
+    {
+        $this->assertPublishingApprovedContent();
+    }
+
+    /**
+     * @throws ValidationException When the current user relies on an approval
+     *     to publish and the content changed since it was approved.
+     */
+    private function assertPublishingApprovedContent(): void
+    {
         if ($this->isPublishJobRunning() || !$this->reliesOnApprovalToPublish()) {
             return;
         }

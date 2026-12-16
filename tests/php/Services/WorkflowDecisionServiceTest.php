@@ -8,6 +8,7 @@ use SilverStripe\Dev\SapphireTest;
 use Symbiote\AdvancedWorkflow\Actions\CancelWorkflowAction;
 use Symbiote\AdvancedWorkflow\Actions\NotifyUsersWorkflowAction;
 use Symbiote\AdvancedWorkflow\Actions\SimpleApprovalWorkflowAction;
+use Symbiote\AdvancedWorkflow\Actions\UnpublishItemWorkflowAction;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowAction;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowActionInstance;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
@@ -89,6 +90,20 @@ class WorkflowDecisionServiceTest extends SapphireTest
         );
 
         $this->assertSame(WorkflowOutcome::Approved, $this->outcomeAfter('Escalate'));
+    }
+
+    public function testApprovingAnUnpublishIsNotAnApprovalToPublish(): void
+    {
+        $this->addAction(WorkflowAction::class, 'Submit');
+        $this->addAction(SimpleApprovalWorkflowAction::class, 'Review');
+        $unpublish = $this->addAction(UnpublishItemWorkflowAction::class, 'Unpublish');
+        $this->addAction(CancelWorkflowAction::class, 'Kept');
+        $this->addTransition('Submit', $this->actions['Review'], 'Request removal');
+        $this->addTransition('Review', $unpublish, 'Approve removal');
+        $this->addTransition('Review', $this->actions['Kept'], 'Keep');
+        $this->addTransition('Unpublish', $this->addAction(WorkflowAction::class, 'Done'), 'Next');
+
+        $this->assertSame(WorkflowOutcome::Undecided, $this->outcomeAfter('Approve removal'));
     }
 
     public function testWorkflowWithoutADecisionIsUndecided(): void

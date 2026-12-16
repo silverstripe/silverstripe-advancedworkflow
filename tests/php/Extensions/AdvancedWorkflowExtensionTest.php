@@ -9,12 +9,16 @@ use SilverStripe\CMS\Model\SiteTree;
 use SilverStripe\Control\HTTPRequest;
 use SilverStripe\Control\Session;
 use SilverStripe\Core\Config\Config;
+use SilverStripe\Core\Validation\ValidationException;
 use SilverStripe\Dev\SapphireTest;
+use Symbiote\AdvancedWorkflow\DataObjects\WorkflowActionInstance;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowInstance;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowTransition;
+use Symbiote\AdvancedWorkflow\Enum\WorkflowTransitionDecision;
 use Symbiote\AdvancedWorkflow\Services\WorkflowService;
 use Symbiote\AdvancedWorkflow\Tests\BuildsWorkflows;
+use Symbiote\AdvancedWorkflow\Tests\Services\WorkflowStatusServiceTest\HideTransitionExtension;
 
 /**
  * Approving or rejecting from the page edit form.
@@ -26,6 +30,10 @@ class AdvancedWorkflowExtensionTest extends SapphireTest
     use BuildsWorkflows;
 
     protected $usesDatabase = true;
+
+    protected static $required_extensions = [
+        WorkflowActionInstance::class => [HideTransitionExtension::class],
+    ];
 
     private CMSPageEditController $controller;
 
@@ -74,6 +82,30 @@ class AdvancedWorkflowExtensionTest extends SapphireTest
         $this->approveWithEditedTitle('Edited while approving');
 
         $this->assertSame('Original', SiteTree::get()->byID($this->page->ID)->Title);
+    }
+
+    public function testATransitionTheStepDoesNotOfferIsRefused(): void
+    {
+        $approve = WorkflowTransition::get()->find('Title', 'Approve');
+        $hidden = WorkflowTransition::create([
+            'Title' => HideTransitionExtension::HIDDEN_TITLE,
+            'ActionID' => $approve->ActionID,
+            'NextActionID' => $approve->NextActionID,
+            'Decision' => WorkflowTransitionDecision::Approve->value,
+        ]);
+        $hidden->write();
+        $instance = $this->startWorkflow($this->page, $this->definition);
+        $form = $this->controller->getEditForm($this->page->ID);
+
+        try {
+            $this->controller->updateworkflow(['TransitionID' => $hidden->ID], $form, $this->controller->getRequest());
+            $this->fail('A transition the step does not offer must not be taken');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString('not available', $exception->getMessage());
+        }
+
+        $instance = WorkflowInstance::get()->byID($instance->ID);
+        $this->assertNotSame(WorkflowInstance::STATUS_COMPLETE, $instance->WorkflowStatus);
     }
 
     private function approveWithEditedTitle(string $title): void

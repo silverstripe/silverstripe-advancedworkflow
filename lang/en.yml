@@ -226,6 +226,8 @@ en:
     has_one_NextAction: 'Next action'
     many_many_Groups: Groups
     many_many_Users: Users
+  Symbiote\AdvancedWorkflow\Extensions\AdvancedWorkflowExtension:
+    TRANSITION_NOT_ALLOWED: 'That action is not available at this step of the workflow.'
   Symbiote\AdvancedWorkflow\Extensions\WorkflowApplicable:
     CHANGED_SINCE_APPROVAL: "This content has changed since it was approved, so it can't be published yet. Submit it for review again."
     has_one_WorkflowDefinition: 'Workflow definition'
