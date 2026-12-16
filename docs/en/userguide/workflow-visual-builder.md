@@ -19,6 +19,10 @@ You need the "Create workflow" permission to use the visual builder. See
 While the workflow loads, the builder shows "Loading workflow…". If it can't be loaded, the builder shows a message
 explaining why (for example, that you don't have permission to edit the workflow) and a *Try again* button.
 
+The builder can only show workflows made of review stages. If a workflow has steps that don't fit, for example one
+built on the *Main* tab where a step leads to two different places, the builder explains what doesn't fit and shows
+the workflow read-only. Change that workflow on the *Main* tab instead.
+
 ## Review stages
 
 Each review stage assigns reviewers, notifies them, and then waits for them to approve or reject the content. Approved
@@ -28,8 +32,11 @@ content moves on to the next stage. Rejected content follows the rejection path.
 
 - To start a new workflow, select *Add your first review stage*. The builder creates the standard steps for the stage
   and a rejection path, all connected for you.
-- To add another stage, select *Add a review stage*. You can also add a stage between two existing stages.
-- To remove a stage and its steps, use the remove button on the stage card.
+- To add another stage, select *Add a review stage*. You can also add a stage between two existing stages. New
+  stages always go before "publish when approved", so content is only published once every stage has approved it.
+- To remove a stage and its steps, use the remove button on the stage card. If workflows in progress are waiting at
+  one of its steps, the builder asks you to confirm first: saving deletes those workflows. You need the "Delete
+  workflow" permission to remove steps that have already been saved.
 - To publish content automatically once the last stage approves it, select *Add "publish when approved"*.
 - To email the author once the last stage approves their content, select *Add "email the author when approved"*. This
   adds a step that assigns the workflow to the author, followed by a notification email.
@@ -38,23 +45,28 @@ Notification emails the builder adds come with a subject and message already wri
 is waiting for their review, and the author is told it has been approved. Both include a link to the content in the
 CMS. Select the notification step to change the wording. A notification step with an empty message sends no email.
 
+The builder doesn't set a sender for these emails, so they come from the site's default email address. If your site
+has no default address, the builder marks each notification's *From address* as required, and the workflow can't be
+saved until every notification step has one.
+
 When nothing follows a stage, its approval reads "If approved → End of workflow": approving the content at that stage
 finishes the workflow as approved. Where an approval leads to the first step of another stage, the builder names the
 stage, for example "Stage 2: Assign reviewers".
 
 ### Adding optional steps to a stage
 
-Use *Add to this stage* on a stage card to add optional steps, such as a notification email. To take an optional step
-out again, use the remove button next to it.
+If you removed a stage's *Assign reviewers* or *Notify reviewers* step, use *Add to this stage:* on the stage card to
+add it back. To take one of those steps out, use the remove button next to it.
 
-A step marked as waiting for a decision is where the workflow stops until someone approves or rejects the content.
+A step marked as "Waits for a decision" is where the workflow stops until someone approves or rejects the content.
 
 ## Editing a step
 
 Select any step to see its settings on the right. Depending on the type of step, you can change:
 
 - its title
-- who it is assigned to (search for users and groups by name)
+- who it is assigned to (search for users and groups by name; use the arrow keys to move through the results and
+  *Enter* to pick one)
 - the notification email's subject, sender and message
 - whether reviewers can edit or comment on the content
 - what happens after the step (where approval and rejection lead)
@@ -85,3 +97,7 @@ and settings when you save in the visual builder.
 If the workflow's steps were changed somewhere else after the visual builder loaded them, for example on the *Main*
 tab, your builder changes are not saved, so they can't overwrite those changes. Reload the workflow and make your
 changes again.
+
+If the builder's changes can't be saved, for example because a notification step needs a *From address* or you don't
+have permission to remove a step, the CMS shows why and **nothing in that save is stored**, including changes to the
+title or anything else on the *Main* tab. Fix the problem and save again.

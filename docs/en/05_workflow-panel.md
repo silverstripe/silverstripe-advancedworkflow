@@ -22,10 +22,26 @@ An approval step waits only while it has more than one transition: the engine fo
 transition automatically. So when nothing follows a stage, the builder points its approval at an end
 step, a plain `WorkflowAction` with no transitions, which completes the workflow as approved.
 
+The builder only edits definitions it can show as stages (`WorkflowStageInspector`): each approval
+step has exactly one approving and one rejecting transition, other steps lead to at most one step
+besides a rejection, there is at least one review stage, the first step does not end the workflow,
+the approval path does not loop, and the rejection path neither rejoins the approval path nor
+contains a review step. Any other definition opens read-only, with a list of what doesn't fit, and is
+edited on the "Main" tab.
+
+Saves are checked on the server as well (`WorkflowBuilderService::validateSteps()`): the shape of
+every step and transition, the rules above, the current user's `canCreate()`, `canEdit()` and
+`canDelete()` on the actions and transitions involved, and a From address on every notify step when
+`Email.admin_email` is not set. A failed check fails validation of the whole edit form, so nothing in
+that save is stored, including changes on the "Main" tab. Removing a step that running workflows are
+waiting at deletes those workflows (`WorkflowAction::onAfterDelete()`), so the builder asks first.
+
 Saving keeps each action's class unless its step type was changed in the builder, so plain
 `WorkflowAction` records and project-specific action subclasses keep their own logic and data.
 
-The builder needs the "Create workflow" permission (`CREATE_WORKFLOW`).
+The builder needs the "Create workflow" permission (`CREATE_WORKFLOW`). Removing existing steps also
+needs the "Delete workflow" permission (`DELETE_WORKFLOW`); without it the builder offers no remove
+buttons for saved steps.
 
 ## Workflow status panel
 
@@ -42,30 +58,54 @@ Symbiote\AdvancedWorkflow\Services\WorkflowService:
 When the panel is enabled:
 
 - The workflow buttons in the action bar of the page edit form are replaced by the panel's buttons.
-  Records edited anywhere else, such as in a GridField or a `ModelAdmin`, keep the action bar buttons.
-- A page's own publish permissions apply once its most recent workflow has been approved. A workflow
-  cannot grant publishing to a user who could not otherwise publish the page.
+  Other records, such as those edited in a GridField or a `ModelAdmin`, keep the action bar buttons.
+- A page's own publish permissions apply once its most recent completed workflow has approved its
+  current content. This applies to pages wherever they are published from, not only in the page edit
+  form. A workflow cannot grant publishing to a user who could not otherwise publish the page. Other
+  records keep the module's existing publish rules.
 - The approval only covers the content it approved. Editing the page, or anything it owns such as
-  elemental blocks or files, requires a new approval.
+  elemental blocks or files, requires a new approval. The check runs again when the page is published
+  (`WorkflowApplicable::onBeforePublish()`), so content edited and published in the same request is
+  refused.
 
-The panel's buttons submit the edit form, so unsaved changes are saved before a workflow starts or
-moves to its next step.
+The panel's buttons submit the edit form. Starting a workflow saves the page first, and so do
+approving and rejecting when the current user can edit the page, so their unsaved changes are kept.
 
 Workflow history, comments and assignees are only included for users who can view the workflow
 instance (`WorkflowInstance::canView()`), and for the member who started it. Other users who can view
 the record only see its status.
 
-## Workflow outcomes
+## Decisions and outcomes
+
+Each transition has a "Decision" field (`WorkflowTransitionDecision`): it approves the content,
+rejects it, does neither, or is worked out automatically. Transitions the visual builder creates
+store their decision. For "Automatic", `WorkflowGraph` decides from where the transition leads:
+
+- a transition that leads to a `CancelWorkflowAction`, directly or through steps with a single
+  transition, rejects;
+- the only other transition of a step that also has a rejecting one approves;
+- anything else does neither.
+
+Only transitions taken from a step with more than one transition count as decisions. Set the field
+on the "Main" tab when a workflow built there doesn't follow this pattern, for example when
+rejecting assigns the author before it ends.
 
 When a workflow completes, `WorkflowApprovalService` records on the `WorkflowInstance`:
 
-- `Outcome`: a `WorkflowOutcome` value. A workflow is `Rejected` when it ran a `CancelWorkflowAction`,
-  and `Approved` otherwise.
-- `ContentSignature`: for approved workflows, a hash of the draft versions of the record and
-  everything it owns, recursively (`findOwned()`).
+- `Outcome`: a `WorkflowOutcome` value. `Approved` when the last decision approved and no cancel
+  step ran after it, `Rejected` when the last decision rejected or a cancel step ran after it, and
+  `Undecided` when no decision was taken.
+- `ContentSignature`: for approved workflows only, a hash of the draft versions of the record and
+  everything it owns, recursively (`findOwned()`). Publishing does not change it.
 
-The publish check compares the stored signature with the record's current one. Workflows that
-completed before these fields existed have no recorded outcome, so they do not count as approved.
+The panel and the publish check compare the stored signature with the record's current one. The
+tracker shows "Submitted", one step for each decision point, then the outcome; assign, notify and
+publish steps run straight away and are not shown.
+
+Workflows that completed before these fields existed get their outcome when `dev/build` runs, from
+the steps they took, but no signature. Editors see an approved one as "Needs a new approval" and
+must submit the page again; rejected ones show as rejected. They never count as approval to
+publish.
 
 ## Endpoints
 
