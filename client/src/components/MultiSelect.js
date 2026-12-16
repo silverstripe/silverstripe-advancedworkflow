@@ -154,7 +154,12 @@ export default function MultiSelect({
   const showOptions = !search.loading && !search.failed && menuOptions.length > 0;
 
   const moveActive = (step) => {
-    setOpen(true);
+    // Opening a closed menu with an arrow key lands on its first option.
+    if (!open) {
+      setOpen(true);
+      setActiveIndex(0);
+      return;
+    }
     if (menuOptions.length === 0) return;
     setActiveIndex((index) => (index + step + menuOptions.length) % menuOptions.length);
   };
@@ -166,7 +171,7 @@ export default function MultiSelect({
     } else if (event.key === KEY.ENTER) {
       // Enter must never submit the CMS edit form from here.
       event.preventDefault();
-      if (open && showOptions && activeIndex >= 0) {
+      if (open && showOptions && activeIndex >= 0 && activeIndex < menuOptions.length) {
         toggle(menuOptions[activeIndex][0]);
       }
     } else if (event.key === KEY.ESCAPE && open) {
@@ -216,7 +221,7 @@ export default function MultiSelect({
           aria-expanded={open}
           aria-controls={listId}
           aria-autocomplete="list"
-          aria-activedescendant={open && showOptions && activeIndex >= 0 ? optionId(activeIndex) : undefined}
+          aria-activedescendant={open && showOptions && activeIndex >= 0 && activeIndex < menuOptions.length ? optionId(activeIndex) : undefined}
           autoComplete="off"
           value={query}
           onChange={(e) => { setQuery(e.target.value); setOpen(true); }}

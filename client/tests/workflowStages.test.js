@@ -541,3 +541,23 @@ describe('removing stages and steps', () => {
     expect(next.flatMap((s) => s.transitions).some((t) => t.nextStepId === '')).toBe(false);
   });
 });
+
+describe('removing the publish stage', () => {
+  it('hands the steps that ran after publishing back to the last review', () => {
+    const copy = {
+      assignTitle: 'Assign the author', notifyTitle: 'Notify the author', emailSubject: 's', emailTemplate: 'b',
+    };
+    const withAuthor = appendAuthorNotification(insertReviewStage([]), copy);
+    const withPublish = insertPublishStage(withAuthor, {});
+    const publishStage = buildStages(withPublish).stages.find((s) => s.kind === STAGE_KIND.PUBLISH);
+
+    const next = ensureWorkflowEnds(removeStage(withPublish, publishStage.id));
+    const m = buildStages(next);
+    const authorAssign = next.find((s) => s.title === 'Assign the author');
+
+    expect(m.stages).toHaveLength(1);
+    expect(m.stages[0].approveTargetId).toBe(authorAssign.id);
+    expect(next.some((s) => s.type === STEP_TYPES.END && !s.transitions.length
+      && !next.some((o) => o.transitions.some((t) => t.nextStepId === s.id)))).toBe(false);
+  });
+});

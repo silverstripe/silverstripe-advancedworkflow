@@ -158,6 +158,15 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
     return { definition, steps: typeof next === 'function' ? next(base) : next };
   });
   const [selectedId, setSelectedId] = useState(null);
+  // Counters that ask for focus to move once the change has rendered: to the
+  // editor after a step is picked, and to the add button after a removal
+  // takes the focused button away.
+  const [editorFocusRequest, setEditorFocusRequest] = useState(0);
+  const [removalFocusRequest, setRemovalFocusRequest] = useState(0);
+  const selectStep = (id) => {
+    setSelectedId(id);
+    setEditorFocusRequest((n) => n + 1);
+  };
   const idBase = useDomId('wf-builder');
   const fieldId = (...parts) => [idBase, ...parts].join('-');
   const rootRef = useRef(null);
@@ -193,6 +202,14 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
   const model = buildStages(steps);
   const stageStepsOf = (stage) => [...stage.support, stage.anchor];
   const managedIds = new Set(model.stages.flatMap((stage) => stageStepsOf(stage).map((s) => s.id)));
+  useEffect(() => {
+    if (removalFocusRequest === 0 || !rootRef.current) return;
+    const target = rootRef.current.querySelector('.wf-builder__flow .wf-builder__btn--primary');
+    if (target) target.focus();
+  }, [removalFocusRequest]);
+
+  const afterRemoval = () => setRemovalFocusRequest((n) => n + 1);
+
   const isRemovable = (step) => definition.canDeleteSteps || String(step.id).startsWith(NEW_STEP_PREFIX);
 
   const replaceStep = (changed) => setSteps((current) => current.map((s) => (s.id === changed.id ? changed : s)));
@@ -203,6 +220,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
       .filter((s) => s.id !== step.id)
       .map((s) => ({ ...s, transitions: (s.transitions || []).filter((t) => t.nextStepId !== step.id) })));
     setSelectedId(null);
+    afterRemoval();
   };
 
   const addReviewStageAtEnd = () => {
@@ -219,6 +237,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
     if (!stage || !confirmRemoval(stageStepsOf(stage))) return;
     setSteps(removeStageOp(steps, stageId));
     if (stageStepsOf(stage).some((s) => s.id === selectedId)) setSelectedId(null);
+    afterRemoval();
   };
 
   const removeSupport = (stageId, type) => {
@@ -227,6 +246,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
     if (!step || !confirmRemoval([step])) return;
     setSteps(setSupportEnabled(steps, stageId, type, false));
     if (step.id === selectedId) setSelectedId(null);
+    afterRemoval();
   };
 
   const addAdvancedStep = (type) => {
@@ -234,7 +254,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
     setSteps((current) => [...current, {
       id, title: metaFor(type).label, type, config: {}, transitions: [],
     }]);
-    setSelectedId(id);
+    selectStep(id);
   };
 
   // Stages reuse the same step names, so a step that opens a stage is
@@ -313,7 +333,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
             stepTitle={stepTitle}
             canRemove={isRemovable}
             canRemoveStage={isRemovableStage(model, stage)}
-            onSelectStep={setSelectedId}
+            onSelectStep={selectStep}
             onAddSupport={(stageId, type) => setSteps(setSupportEnabled(steps, stageId, type, true, reviewerEmail()))}
             onRemoveSupport={removeSupport}
             onRemoveStage={removeStage}
@@ -380,7 +400,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
         )}
         steps={model.approvedOutcome}
         selectedId={selectedId}
-        onSelect={setSelectedId}
+        onSelect={selectStep}
       />
       <BuilderStepSection
         modifier="reject"
@@ -392,7 +412,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
         )}
         steps={model.rejection}
         selectedId={selectedId}
-        onSelect={setSelectedId}
+        onSelect={selectStep}
       />
       <BuilderStepSection
         modifier="other"
@@ -403,7 +423,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
         )}
         steps={model.otherSteps}
         selectedId={selectedId}
-        onSelect={setSelectedId}
+        onSelect={selectStep}
       />
 
       {hasAnything && (
@@ -467,6 +487,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
               requiresSender={Boolean(data.meta.requiresSender) && isNewOrChanged(selectedStep, definition.steps)}
               canRemove={isRemovable(selectedStep)}
               fieldId={fieldId}
+              focusRequest={editorFocusRequest}
               renderPicker={renderPicker}
               onChange={replaceStep}
               onRemove={() => removeRawStep(selectedStep)}

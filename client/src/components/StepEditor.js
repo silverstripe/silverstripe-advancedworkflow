@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import i18n from 'i18n';
 import Icon from './Icon';
 import FieldLabel from './FieldLabel';
@@ -77,8 +77,16 @@ const renderControl = (field, {
  * the stage cards, where it leads. Stage steps are wired by their card.
  */
 export default function StepEditor({
-  step, steps, isManaged, requiresSender, canRemove, fieldId, renderPicker, onChange, onRemove,
+  step, steps, isManaged, requiresSender, canRemove, fieldId, focusRequest = 0, renderPicker, onChange, onRemove,
 }) {
+  const headingRef = useRef(null);
+
+  // Picking a step moves focus here, so keyboard users land on what they
+  // picked rather than tabbing past the rest of the stage list.
+  useEffect(() => {
+    if (focusRequest > 0 && headingRef.current) headingRef.current.focus();
+  }, [focusRequest]);
+
   const stepMeta = metaFor(step.type);
   const fields = configFieldsFor(step.type, { requiresSender }) || [];
 
@@ -120,7 +128,7 @@ export default function StepEditor({
   return (
     <div className="wf-builder__edit">
       <div className="wf-builder__edit-header">
-        <span className="wf-builder__edit-heading">{step.title}</span>
+        <h3 className="wf-builder__edit-heading" tabIndex={-1} ref={headingRef}>{step.title}</h3>
         <span className="wf-builder__edit-badge"><Icon name={stepMeta.icon} /> {stepMeta.label}</span>
       </div>
 

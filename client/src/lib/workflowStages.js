@@ -196,12 +196,14 @@ const makeReviewStage = (anchor, support, endIds) => ({
   rejectTargetId: targetIdOf(rejectTransition(anchor), endIds),
 });
 
-const makePublishStage = (anchor) => ({
+// A publish step leads on to whatever runs after publishing, such as
+// emailing the author, so removing it hands that on to the stage before.
+const makePublishStage = (anchor, endIds) => ({
   id: `stage-${anchor.id}`,
   kind: STAGE_KIND.PUBLISH,
   anchor,
   support: [],
-  approveTargetId: '',
+  approveTargetId: targetIdOf(approveTransition(anchor), endIds),
   rejectTargetId: '',
 });
 
@@ -230,7 +232,7 @@ const groupFlow = (flowSteps, endIds) => {
       support = [];
     } else if (step.type === STEP_TYPES.PUBLISH) {
       flushSupportToOther();
-      stages.push(makePublishStage(step));
+      stages.push(makePublishStage(step, endIds));
     } else if (isSupportStep(step)) {
       support.push(step);
     } else {
