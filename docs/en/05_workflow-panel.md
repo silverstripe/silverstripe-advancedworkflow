@@ -68,6 +68,9 @@ When the panel is enabled:
   elemental blocks or files, requires a new approval. The check runs again when the page is published
   (`WorkflowApplicable::onBeforePublishRecursive()` and `onBeforePublish()`), so content edited and
   published in the same request is refused, including edits that only touch owned records.
+- Records a page owns, such as elemental blocks, can only be published on their own by users who
+  may publish the page (`WorkflowOwnedRecordExtension`), so an edited block needs the page's
+  approval too.
 - Approving or rejecting accepts only the transitions the current step offers the current user
   (`WorkflowInstance::validTransitions()`), whatever the submitted form contains.
 

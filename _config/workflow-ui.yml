@@ -7,6 +7,10 @@ SilverStripe\CMS\Controllers\CMSMain:
   extensions:
     - Symbiote\AdvancedWorkflow\Extensions\WorkflowUIExtension
 
+SilverStripe\ORM\DataObject:
+  extensions:
+    - Symbiote\AdvancedWorkflow\Extensions\WorkflowOwnedRecordExtension
+
 Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition:
   extensions:
     - Symbiote\AdvancedWorkflow\Extensions\WorkflowDefinitionBuilderExtension

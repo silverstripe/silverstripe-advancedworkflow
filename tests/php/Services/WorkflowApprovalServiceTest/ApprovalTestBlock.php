@@ -27,4 +27,12 @@ class ApprovalTestBlock extends DataObject implements TestOnly
     private static array $extensions = [
         Versioned::class,
     ];
+
+    /**
+     * Like an elemental block, anyone who can edit the page can edit its blocks.
+     */
+    public function canEdit($member = null): bool
+    {
+        return (bool)$this->Page()->canEdit($member);
+    }
 }

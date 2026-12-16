@@ -259,6 +259,41 @@ class WorkflowApplicableTest extends FunctionalTest
         $this->assertSame('Approved', $liveBlock->Content);
     }
 
+    public function testAnOwnedRecordChangedSinceTheApprovalCannotBePublishedOnItsOwn(): void
+    {
+        $this->enablePanel();
+        $page = ApprovalTestPage::create([
+            'Title' => 'Page with blocks',
+            'WorkflowDefinitionID' => $this->definition->ID,
+        ]);
+        $page->write();
+        $block = ApprovalTestBlock::create(['Content' => 'Approved', 'PageID' => $page->ID]);
+        $block->write();
+        $page->publishRecursive();
+        $this->approve($page);
+        $author = $this->createAuthor();
+
+        $this->assertTrue($block->canPublish($author));
+
+        $block->Content = 'Not approved';
+        $block->write();
+
+        $this->assertFalse($block->canPublish($author));
+    }
+
+    public function testOwnedRecordsPublishAsBeforeWithoutTheFlag(): void
+    {
+        $page = ApprovalTestPage::create([
+            'Title' => 'Page with blocks',
+            'WorkflowDefinitionID' => $this->definition->ID,
+        ]);
+        $page->write();
+        $block = ApprovalTestBlock::create(['Content' => 'Draft', 'PageID' => $page->ID]);
+        $block->write();
+
+        $this->assertSame($block->canEdit($this->createAuthor()), $block->canPublish());
+    }
+
     public function testEditingAndPublishingInOneClickDoesNotPublishTheEdit(): void
     {
         $this->controller->popCurrent();
