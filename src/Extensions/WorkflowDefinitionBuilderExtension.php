@@ -11,8 +11,10 @@ use SilverStripe\Core\Validation\ValidationResult;
 use SilverStripe\Forms\FieldList;
 use SilverStripe\Forms\HiddenField;
 use SilverStripe\Forms\LiteralField;
+use Symbiote\AdvancedWorkflow\Admin\WorkflowUIRequirements;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
 use Symbiote\AdvancedWorkflow\Services\WorkflowBuilderService;
+use Symbiote\AdvancedWorkflow\Services\WorkflowService;
 use UnexpectedValueException;
 
 /**
@@ -33,6 +35,11 @@ class WorkflowDefinitionBuilderExtension extends Extension
 
     public function updateCMSFields(FieldList $fields): void
     {
+        if (!$this->isEnabled()) {
+            return;
+        }
+
+        WorkflowUIRequirements::load();
         $html = sprintf(
             '<div id="workflow-builder-root" data-definition-id="%d" data-state-field="%s"></div>',
             (int)$this->getOwner()->ID,
@@ -124,13 +131,17 @@ class WorkflowDefinitionBuilderExtension extends Extension
 
     /**
      * The builder state posted with the form, or null when the builder was
-     * not changed.
+     * not changed or is turned off.
      *
      * @return array{revision: string, steps: array<int, mixed>}|null
      * @throws UnexpectedValueException When the state is not valid builder JSON.
      */
     private function getBuilderState(): ?array
     {
+        if (!$this->isEnabled()) {
+            return null;
+        }
+
         $raw = $this->getOwner()->getField(WorkflowDefinitionBuilderExtension::STATE_FIELD);
 
         if (!is_string($raw) || trim($raw) === '') {
@@ -151,6 +162,11 @@ class WorkflowDefinitionBuilderExtension extends Extension
             'revision' => (string)($state['revision'] ?? ''),
             'steps' => array_values($state['steps']),
         ];
+    }
+
+    private function isEnabled(): bool
+    {
+        return Injector::inst()->get(WorkflowService::class)->isVisualBuilderEnabled();
     }
 
     private function getBuilderService(): WorkflowBuilderService

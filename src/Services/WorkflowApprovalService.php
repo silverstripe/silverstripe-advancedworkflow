@@ -75,11 +75,22 @@ class WorkflowApprovalService implements Resettable
     protected static array $latestCompletedWorkflows = [];
 
     /**
-     * Forget the completed workflows looked up so far.
+     * Content signatures worked out so far, keyed by base class, ID and stage.
+     * Each one reads the record and everything it owns, and an edit form asks
+     * for it several times. Writing or deleting any record clears it
+     * (WorkflowApprovalCacheExtension), since the record may be owned content.
+     *
+     * @var array<string, string>
+     */
+    protected static array $signatures = [];
+
+    /**
+     * Forget the completed workflows and signatures looked up so far.
      */
     public static function reset(): void
     {
         WorkflowApprovalService::$latestCompletedWorkflows = [];
+        WorkflowApprovalService::$signatures = [];
     }
 
     /**
@@ -118,6 +129,8 @@ class WorkflowApprovalService implements Resettable
     public function backfillOutcomes(): int
     {
         $updated = 0;
+        // Old workflows share a handful of definitions, so each is read once.
+        $graphs = [];
 
         do {
             $instances = WorkflowInstance::get()
@@ -129,7 +142,15 @@ class WorkflowApprovalService implements Resettable
                 ->toArray();
 
             foreach ($instances as $instance) {
-                $instance->Outcome = $this->getDecisionService()->getOutcome($instance)->value;
+                $definitionId = (int)$instance->DefinitionID;
+                if (!array_key_exists($definitionId, $graphs)) {
+                    $graphs[$definitionId] = $this->getDecisionService()->graphFor($instance);
+                }
+
+                $outcome = $graphs[$definitionId] instanceof WorkflowGraph
+                    ? $this->getDecisionService()->getOutcome($instance, $graphs[$definitionId])
+                    : WorkflowOutcome::Undecided;
+                $instance->Outcome = $outcome->value;
                 $instance->ContentSignature = '';
                 $instance->write();
                 $updated++;
@@ -166,6 +187,21 @@ class WorkflowApprovalService implements Resettable
      * recursively, as they are on the given stage.
      */
     public function contentSignature(DataObject $record, string $stage = Versioned::DRAFT): string
+    {
+        $key = $record->baseClass() . '#' . $record->ID . '#' . $stage;
+
+        if (!$record->isInDB()) {
+            return $this->buildContentSignature($record, $stage);
+        }
+
+        if (!array_key_exists($key, WorkflowApprovalService::$signatures)) {
+            WorkflowApprovalService::$signatures[$key] = $this->buildContentSignature($record, $stage);
+        }
+
+        return WorkflowApprovalService::$signatures[$key];
+    }
+
+    private function buildContentSignature(DataObject $record, string $stage): string
     {
         $parts = Versioned::withVersionedMode(function () use ($record, $stage): array {
             Versioned::set_stage($stage);

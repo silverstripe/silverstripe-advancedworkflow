@@ -441,6 +441,9 @@ class WorkflowInstance extends DataObject
         // if the action finished, and there's only one available transition then
         // move onto that step - otherwise check if the workflow has finished.
         if ($transition) {
+            // Nobody chose this transition, so it must not count as a decision.
+            $action->FollowedAutomatically = true;
+            $action->write();
             $this->performTransition($transition);
         } else {
             // see if there are any transitions available, even if they are not valid.

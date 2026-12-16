@@ -32,7 +32,10 @@ class WorkflowActionInstance extends DataObject
 {
     private static $db = array(
         'Comment'  => 'Text',
-        'Finished' => 'Boolean'
+        'Finished' => 'Boolean',
+        // Whether the engine left the step by itself, through the only valid
+        // transition, rather than a person choosing it.
+        'FollowedAutomatically' => 'Boolean',
     );
 
     private static $has_one = array(

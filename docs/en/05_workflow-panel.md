@@ -13,6 +13,15 @@ stages, and lets you add and remove stages, choose who is assigned to them, and 
 settings. It updates the same actions and transitions that the "Main" tab lists, so both views can
 be used side by side.
 
+The builder is on by default. To edit definitions on their "Main" tab only, turn it off:
+
+```yml
+Symbiote\AdvancedWorkflow\Services\WorkflowService:
+  enable_visual_builder: false
+```
+
+The builder's and the panel's scripts and styles load only with the forms that show them.
+
 The builder has no save of its own. It writes its steps, with a revision of the steps it loaded, into
 the `VisualBuilderState` field of the definition's edit form, so the form's Save button saves them
 (`WorkflowDefinitionBuilderExtension`). If the stored steps no longer match that revision, the save
@@ -92,9 +101,12 @@ store their decision. For "Automatic", `WorkflowGraph` decides from where the tr
 - the only other transition of a step that also has a rejecting one approves;
 - anything else does neither.
 
-Only transitions taken from a step with more than one transition count as decisions. Set the field
-on the "Main" tab when a workflow built there doesn't follow this pattern, for example when
-rejecting assigns the author before it ends.
+Only transitions a person chose from a step with more than one transition count as decisions. When
+a site hides transitions (`updateValidTransitions`) and leaves a step with a single one, the engine
+follows it by itself (`WorkflowActionInstance.FollowedAutomatically`), and that is not a decision.
+
+Set the "Decision" field on the "Main" tab when a workflow built there doesn't follow this pattern,
+for example when rejecting assigns the author before it ends.
 
 When a workflow completes, `WorkflowApprovalService` records on the `WorkflowInstance`:
 
@@ -103,7 +115,9 @@ When a workflow completes, `WorkflowApprovalService` records on the `WorkflowIns
   after it, and `Undecided` otherwise. Approving a request to unpublish content is not an approval to
   publish it.
 - `ContentSignature`: for approved workflows only, a hash of the draft versions of the record and
-  everything it owns, recursively (`findOwned()`). Publishing does not change it.
+  everything it owns, recursively (`findOwned()`). Publishing does not change it. It is taken when
+  the workflow completes, so changes the workflow's own steps make after the approval, such as a
+  "Set property" step, are part of the approved content.
 
 The panel and the publish check compare the stored signature with the record's current one. The
 tracker shows "Submitted", one step for each decision point, then the outcome; assign, notify and

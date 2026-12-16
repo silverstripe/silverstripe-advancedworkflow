@@ -11,6 +11,7 @@ use SilverStripe\Control\Director;
 use SilverStripe\Control\HTTPRequest;
 use SilverStripe\Control\HTTPResponse;
 use SilverStripe\Control\Session;
+use SilverStripe\Core\Config\Config;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Dev\FunctionalTest;
 use Symbiote\AdvancedWorkflow\Actions\AssignUsersToWorkflowAction;
@@ -19,6 +20,7 @@ use Symbiote\AdvancedWorkflow\Controllers\WorkflowBuilderController;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowActionInstance;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowInstance;
+use Symbiote\AdvancedWorkflow\Services\WorkflowService;
 
 /**
  * Requests go through the full HTTP stack so AdminController's access check
@@ -37,7 +39,26 @@ class WorkflowBuilderControllerTest extends FunctionalTest
     protected function setUp(): void
     {
         parent::setUp();
+        Config::modify()->set(WorkflowService::class, 'enable_workflow_panel', true);
         $this->logInWithPermission('ADMIN');
+    }
+
+    public function testWorkflowDataIsNotFoundWhileThePanelIsOff(): void
+    {
+        Config::modify()->set(WorkflowService::class, 'enable_workflow_panel', false);
+        $page = $this->createPage();
+
+        $this->assertSame(404, $this->getWorkflowData((string)$page->ID, SiteTree::class)->getStatusCode());
+    }
+
+    public function testBuilderEndpointsAreNotFoundWhileTheBuilderIsOff(): void
+    {
+        Config::modify()->set(WorkflowService::class, 'enable_visual_builder', false);
+        $definition = $this->createDefinition('Assign');
+
+        foreach (['workflowMeta', 'searchUsers?term=a', 'loadDefinition?ID=' . $definition->ID] as $path) {
+            $this->assertSame(404, $this->get($this->endpoint($path))->getStatusCode(), $path);
+        }
     }
 
     /**

@@ -48,6 +48,17 @@ class WorkflowService implements PermissionProvider
      */
     protected $templates;
 
+    /**
+     * Whether workflow definitions get the "Visual builder" tab. On by
+     * default; turn it off to edit definitions only on their "Main" tab.
+     */
+    private static bool $enable_visual_builder = true;
+
+    public function isVisualBuilderEnabled(): bool
+    {
+        return (bool)static::config()->get('enable_visual_builder');
+    }
+
     public function isWorkflowPanelEnabled(): bool
     {
         return (bool)static::config()->get('enable_workflow_panel');

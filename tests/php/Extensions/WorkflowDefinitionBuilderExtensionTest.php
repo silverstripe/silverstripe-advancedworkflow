@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Symbiote\AdvancedWorkflow\Tests\Extensions;
 
+use SilverStripe\Core\Config\Config;
 use SilverStripe\Core\Validation\ValidationException;
 use SilverStripe\Dev\SapphireTest;
 use SilverStripe\Forms\HiddenField;
@@ -11,6 +12,7 @@ use Symbiote\AdvancedWorkflow\Actions\NotifyUsersWorkflowAction;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
 use Symbiote\AdvancedWorkflow\Extensions\WorkflowDefinitionBuilderExtension;
 use Symbiote\AdvancedWorkflow\Services\WorkflowBuilderService;
+use Symbiote\AdvancedWorkflow\Services\WorkflowService;
 use Symbiote\AdvancedWorkflow\Tests\BuildsWorkflows;
 
 class WorkflowDefinitionBuilderExtensionTest extends SapphireTest
@@ -34,6 +36,21 @@ class WorkflowDefinitionBuilderExtensionTest extends SapphireTest
             HiddenField::class,
             $fields->dataFieldByName(WorkflowDefinitionBuilderExtension::STATE_FIELD)
         );
+    }
+
+    public function testTurningTheBuilderOffRemovesItAndIgnoresItsState(): void
+    {
+        Config::modify()->set(WorkflowService::class, 'enable_visual_builder', false);
+        $fields = WorkflowDefinition::create()->getCMSFields();
+
+        $this->assertNull($fields->fieldByName('Root.VisualBuilder'));
+        $this->assertNull($fields->dataFieldByName(WorkflowDefinitionBuilderExtension::STATE_FIELD));
+
+        $definition = $this->createDefinitionWithStep('Hand built');
+        $definition->setField(WorkflowDefinitionBuilderExtension::STATE_FIELD, $this->state('', []));
+        $definition->write();
+
+        $this->assertSame(['Hand built', 'Approved', 'Reject changes'], $definition->Actions()->column('Title'));
     }
 
     public function testWritingWithoutBuilderStateLeavesStepsAlone(): void

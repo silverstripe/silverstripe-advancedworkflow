@@ -31,6 +31,11 @@ class WorkflowActivityService
 
     public const PHASE_REJECTED = 'rejected';
 
+    /**
+     * A step a finished workflow never reached, such as a later stage after a rejection.
+     */
+    public const PHASE_SKIPPED = 'skipped';
+
     private const HISTORY_LIMIT = 10;
 
     /**
@@ -97,7 +102,9 @@ class WorkflowActivityService
             $phases[] = [
                 'id' => $actionId,
                 'title' => $action->Title,
-                'status' => $status ?? WorkflowActivityService::PHASE_PENDING,
+                'status' => $status ?? ($isFinished
+                    ? WorkflowActivityService::PHASE_SKIPPED
+                    : WorkflowActivityService::PHASE_PENDING),
             ];
         }
 
@@ -139,7 +146,8 @@ class WorkflowActivityService
                 'id' => (int)$run->ID,
                 'title' => $run->getTitle(),
                 'comment' => $comment !== '' ? $comment : null,
-                'date' => $run->Created,
+                // With its time zone, so browsers show it in the reader's own time.
+                'date' => $run->dbObject('Created')->Rfc3339(),
                 'actionType' => $this->historyType($run, $graph, $decisions[(int)$run->ID]['decision'] ?? null),
                 'author' => $member instanceof Member && $member->exists() ? $member->getName() : null,
             ];

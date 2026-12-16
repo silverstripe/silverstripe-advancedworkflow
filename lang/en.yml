@@ -127,10 +127,12 @@ en:
   Symbiote\AdvancedWorkflow\Admin\AdvancedWorkflowAdmin:
     MENUTITLE: Workflows
   Symbiote\AdvancedWorkflow\Controllers\WorkflowBuilderController:
+    BUILDER_DISABLED: 'The visual builder is turned off'
     DEFINITION_NOT_FOUND: 'Definition not found'
     FORBIDDEN: 'You do not have permission to perform this action.'
     MISSING_DEFINITION: 'Missing definition ID'
     MISSING_RECORD: 'Missing ID or ClassName'
+    NO_PANEL: 'The workflow panel is not shown for this record'
     RECORD_NOT_FOUND: 'Record not found'
     UNKNOWN_CLASS: 'Unknown ClassName'
   Symbiote\AdvancedWorkflow\Enum\WorkflowTransitionDecision:
@@ -172,6 +174,7 @@ en:
     SINGULARNAME: 'Workflow Action Instance'
     db_Comment: Comment
     db_Finished: Finished
+    db_FollowedAutomatically: 'Followed automatically'
     has_one_BaseAction: 'Base action'
     has_one_Member: Member
     has_one_Transition: Transition

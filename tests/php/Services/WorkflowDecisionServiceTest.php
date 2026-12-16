@@ -20,6 +20,7 @@ use Symbiote\AdvancedWorkflow\Services\WorkflowDecisionService;
 use Symbiote\AdvancedWorkflow\Tests\BuildsWorkflows;
 use Symbiote\AdvancedWorkflow\Tests\Services\WorkflowApprovalServiceTest\ApprovalTestBlock;
 use Symbiote\AdvancedWorkflow\Tests\Services\WorkflowApprovalServiceTest\ApprovalTestPage;
+use Symbiote\AdvancedWorkflow\Tests\Services\WorkflowStatusServiceTest\HideTransitionExtension;
 
 /**
  * Runs workflows built on the Main tab (no explicit decisions) through the
@@ -36,6 +37,10 @@ class WorkflowDecisionServiceTest extends SapphireTest
     protected static $extra_dataobjects = [
         ApprovalTestPage::class,
         ApprovalTestBlock::class,
+    ];
+
+    protected static $required_extensions = [
+        WorkflowActionInstance::class => [HideTransitionExtension::class],
     ];
 
     private WorkflowDecisionService $service;
@@ -104,6 +109,24 @@ class WorkflowDecisionServiceTest extends SapphireTest
         $this->addTransition('Unpublish', $this->addAction(WorkflowAction::class, 'Done'), 'Next');
 
         $this->assertSame(WorkflowOutcome::Undecided, $this->outcomeAfter('Approve removal'));
+    }
+
+    public function testATransitionTheEngineFollowedByItselfIsNotADecision(): void
+    {
+        $this->addAction(WorkflowAction::class, 'Submit');
+        $this->addAction(SimpleApprovalWorkflowAction::class, 'Review');
+        $this->addAction(WorkflowAction::class, 'Done');
+        $this->addAction(CancelWorkflowAction::class, 'Rejected');
+        $this->addTransition('Submit', $this->actions['Review'], 'Submit for review');
+        $this->addTransition('Review', $this->actions['Done'], 'Approve');
+        // Hidden by the site, so the engine follows "Approve" without anyone choosing it.
+        $this->addTransition('Review', $this->actions['Rejected'], HideTransitionExtension::HIDDEN_TITLE);
+
+        $instance = $this->startWorkflow($this->createPage(), $this->definition);
+
+        $this->assertSame(WorkflowInstance::STATUS_COMPLETE, $instance->WorkflowStatus);
+        $this->assertSame(WorkflowOutcome::Undecided, $this->service->getOutcome($instance));
+        $this->assertSame([], $this->service->getDecisions($instance));
     }
 
     public function testWorkflowWithoutADecisionIsUndecided(): void

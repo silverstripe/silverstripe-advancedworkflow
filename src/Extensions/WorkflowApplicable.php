@@ -21,6 +21,7 @@ use SilverStripe\Forms\TabSet;
 use SilverStripe\ORM\CMSPreviewable;
 use SilverStripe\Core\Extension;
 use SilverStripe\Core\Validation\ValidationException;
+use SilverStripe\Core\Validation\ValidationResult;
 use SilverStripe\ORM\DataList;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\ManyManyList;
@@ -49,6 +50,12 @@ use Symbiote\QueuedJobs\Services\AbstractQueuedJob;
  */
 class WorkflowApplicable extends Extension
 {
+    /**
+     * Code of the validation message that refuses publishing content changed
+     * since it was approved, so the CMS can tell that refusal apart.
+     */
+    public const CHANGED_SINCE_APPROVAL = 'workflowChangedSinceApproval';
+
     private static $has_one = [
         'WorkflowDefinition' => WorkflowDefinition::class,
     ];
@@ -384,10 +391,14 @@ class WorkflowApplicable extends Extension
             return;
         }
 
-        throw ValidationException::create(_t(
-            __CLASS__ . '.CHANGED_SINCE_APPROVAL',
-            'This content has changed since it was approved, so it can\'t be published yet. '
-                . 'Submit it for review again.'
+        throw ValidationException::create(ValidationResult::create()->addError(
+            _t(
+                __CLASS__ . '.CHANGED_SINCE_APPROVAL',
+                'This content has changed since it was approved, so it can\'t be published yet. '
+                    . 'Submit it for review again.'
+            ),
+            ValidationResult::TYPE_ERROR,
+            WorkflowApplicable::CHANGED_SINCE_APPROVAL
         ));
     }
 

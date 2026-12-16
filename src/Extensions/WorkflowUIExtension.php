@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace Symbiote\AdvancedWorkflow\Extensions;
 
+use SilverStripe\Control\HTTPResponse;
 use SilverStripe\Core\Convert;
 use SilverStripe\Core\Extension;
 use SilverStripe\Core\Injector\Injector;
+use SilverStripe\Core\Validation\ValidationResult;
 use SilverStripe\Forms\Form;
 use SilverStripe\Forms\LiteralField;
 use SilverStripe\ORM\DataObject;
+use Symbiote\AdvancedWorkflow\Admin\WorkflowUIRequirements;
 use Symbiote\AdvancedWorkflow\Services\WorkflowService;
 
 /**
@@ -40,9 +43,42 @@ class WorkflowUIExtension extends Extension
             Convert::raw2att((string)$record->ClassName)
         );
 
+        WorkflowUIRequirements::load();
         $form->Fields()->insertBefore(
             'Root',
             LiteralField::create('WorkflowPanel', $html)
+        );
+        $this->refreshFormWhenPublishIsRefused($form, (int)$record->ID);
+    }
+
+    /**
+     * Publishing saves the page before it finds the content is no longer the
+     * approved content. The CMS would then show the form as it was built
+     * before that save, still offering to publish, so the form is built
+     * again from the saved page and shown with the refusal.
+     */
+    private function refreshFormWhenPublishIsRefused(Form $form, int $recordId): void
+    {
+        $fallback = $form->getValidationResponseCallback();
+        // The extension only knows its owner while a hook runs, so it is kept for the callback.
+        $owner = $this->getOwner();
+
+        $form->setValidationResponseCallback(
+            function (ValidationResult $result) use ($fallback, $recordId, $owner): ?HTTPResponse {
+                $request = $owner->getRequest();
+                $refused = array_key_exists(WorkflowApplicable::CHANGED_SINCE_APPROVAL, $result->getMessages());
+
+                if (!$refused || !$request->isAjax()) {
+                    return $fallback ? $fallback($result) : null;
+                }
+
+                $fresh = $owner->getEditForm($recordId);
+                $fresh->loadMessagesFrom($result);
+
+                return $owner->getResponseNegotiator()->respond($request, [
+                    'CurrentForm' => fn () => $fresh->forTemplate(),
+                ]);
+            }
         );
     }
 }

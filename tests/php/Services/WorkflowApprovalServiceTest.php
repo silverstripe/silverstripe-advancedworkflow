@@ -7,6 +7,7 @@ namespace Symbiote\AdvancedWorkflow\Tests\Services;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Dev\SapphireTest;
 use SilverStripe\ORM\Queries\SQLDelete;
+use SilverStripe\ORM\Queries\SQLUpdate;
 use Symbiote\AdvancedWorkflow\Actions\CancelWorkflowAction;
 use Symbiote\AdvancedWorkflow\Actions\SimpleApprovalWorkflowAction;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowAction;
@@ -201,6 +202,21 @@ class WorkflowApprovalServiceTest extends SapphireTest
         $this->assertTrue($this->service->isCurrentContentApproved($page));
 
         WorkflowApprovalService::reset();
+        $this->assertFalse($this->service->isCurrentContentApproved($page));
+    }
+
+    public function testSignatureIsWorkedOutOnceUntilARecordIsWritten(): void
+    {
+        $this->runReview(WorkflowApprovalServiceTest::APPROVE);
+        $page = $this->reloadPage();
+        $this->assertTrue($this->service->isCurrentContentApproved($page));
+
+        // Changed without the ORM, so the cached signature still stands
+        SQLUpdate::create('"AWApprovalTestBlock"', ['"Content"' => 'Changed in SQL'])->execute();
+        $this->assertTrue($this->service->isCurrentContentApproved($page));
+
+        $this->block->Content = 'Changed after approval';
+        $this->block->write();
         $this->assertFalse($this->service->isCurrentContentApproved($page));
     }
 

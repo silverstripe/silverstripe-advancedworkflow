@@ -51,8 +51,13 @@ class WorkflowDecisionService
     {
         $decisions = [];
 
+        $runsById = [];
+        foreach ($runs as $run) {
+            $runsById[(int)$run->ID] = $run;
+        }
+
         foreach ($this->getTakenTransitions($runs, $graph) as $runId => $step) {
-            if ($graph->isDecisionPoint($step['actionId'])) {
+            if ($graph->isDecisionPoint($step['actionId']) && $this->wasChosen($runsById[$runId])) {
                 $decisions[$runId] = [
                     'actionId' => $step['actionId'],
                     'decision' => $graph->decisionFor($step['transition']),
@@ -63,9 +68,22 @@ class WorkflowDecisionService
         return $decisions;
     }
 
-    public function getOutcome(WorkflowInstance $instance): WorkflowOutcome
+    /**
+     * A step run the engine left by itself, through its only valid transition,
+     * records that, so every other transition was chosen by a person.
+     */
+    private function wasChosen(WorkflowActionInstance $run): bool
     {
-        $graph = $this->graphFor($instance);
+        return !$run->FollowedAutomatically;
+    }
+
+    /**
+     * @param WorkflowGraph|null $graph The instance's definition as a graph,
+     *     when the caller already has it.
+     */
+    public function getOutcome(WorkflowInstance $instance, ?WorkflowGraph $graph = null): WorkflowOutcome
+    {
+        $graph ??= $this->graphFor($instance);
 
         if (!$graph instanceof WorkflowGraph) {
             return WorkflowOutcome::Undecided;

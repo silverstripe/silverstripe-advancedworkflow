@@ -16,6 +16,7 @@ use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
 use Symbiote\AdvancedWorkflow\Extensions\WorkflowApplicable;
 use Symbiote\AdvancedWorkflow\Services\WorkflowAssigneeService;
 use Symbiote\AdvancedWorkflow\Services\WorkflowBuilderService;
+use Symbiote\AdvancedWorkflow\Services\WorkflowService;
 use Symbiote\AdvancedWorkflow\Services\WorkflowStatusService;
 
 /**
@@ -58,6 +59,10 @@ class WorkflowBuilderController extends AdminController
 
     public function workflowMeta(): HTTPResponse
     {
+        if (!$this->getWorkflowService()->isVisualBuilderEnabled()) {
+            return $this->builderDisabled();
+        }
+
         if (!$this->canManageWorkflows()) {
             return $this->forbidden();
         }
@@ -69,6 +74,10 @@ class WorkflowBuilderController extends AdminController
 
     public function searchUsers(HTTPRequest $request): HTTPResponse
     {
+        if (!$this->getWorkflowService()->isVisualBuilderEnabled()) {
+            return $this->builderDisabled();
+        }
+
         if (!$this->canManageWorkflows()) {
             return $this->forbidden();
         }
@@ -99,6 +108,12 @@ class WorkflowBuilderController extends AdminController
             return $this->error(_t(__CLASS__ . '.RECORD_NOT_FOUND', 'Record not found'), 404);
         }
 
+        // Records that don't show the panel, including every record while the
+        // panel is turned off, have no panel data to give.
+        if (!$this->getWorkflowService()->rendersWorkflowPanelFor($record)) {
+            return $this->error(_t(__CLASS__ . '.NO_PANEL', 'The workflow panel is not shown for this record'), 404);
+        }
+
         if (!$record->canView()) {
             return $this->forbidden();
         }
@@ -110,6 +125,10 @@ class WorkflowBuilderController extends AdminController
 
     public function loadDefinition(HTTPRequest $request): HTTPResponse
     {
+        if (!$this->getWorkflowService()->isVisualBuilderEnabled()) {
+            return $this->builderDisabled();
+        }
+
         if (!$this->canManageWorkflows()) {
             return $this->forbidden();
         }
@@ -136,6 +155,16 @@ class WorkflowBuilderController extends AdminController
     private function canManageWorkflows(): bool
     {
         return WorkflowDefinition::singleton()->canCreate();
+    }
+
+    private function builderDisabled(): HTTPResponse
+    {
+        return $this->error(_t(__CLASS__ . '.BUILDER_DISABLED', 'The visual builder is turned off'), 404);
+    }
+
+    private function getWorkflowService(): WorkflowService
+    {
+        return Injector::inst()->get(WorkflowService::class);
     }
 
     private function forbidden(): HTTPResponse

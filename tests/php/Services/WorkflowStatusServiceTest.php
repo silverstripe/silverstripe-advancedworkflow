@@ -199,6 +199,15 @@ class WorkflowStatusServiceTest extends SapphireTest
         );
     }
 
+    public function testStagesARejectedWorkflowNeverReachedAreMarkedSkipped(): void
+    {
+        $this->decide($this->startWorkflow($this->page, $this->definition), 'Reject');
+
+        $status = $this->panelStatus();
+
+        $this->assertSame(['completed', 'rejected', 'skipped', 'rejected'], array_column($status['steps'], 'status'));
+    }
+
     public function testLeavingTheLastReviewWithoutADecisionIsNotAnApproval(): void
     {
         $this->addEscalationToLastReview();

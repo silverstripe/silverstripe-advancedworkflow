@@ -17,6 +17,7 @@ use SilverStripe\Forms\FieldList;
 use SilverStripe\Security\Group;
 use SilverStripe\Security\InheritedPermissions;
 use SilverStripe\Security\Member;
+use SilverStripe\Security\SecurityToken;
 use Symbiote\AdvancedWorkflow\Actions\SimpleApprovalWorkflowAction;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowInstance;
@@ -305,6 +306,28 @@ class WorkflowApplicableTest extends FunctionalTest
         $response = $this->submitForm('Form_EditForm', 'action_publish', ['Title' => 'Changed in the same click']);
 
         $this->assertStringContainsString('changed since it was approved', $response->getBody());
+        $this->assertNull($this->liveTitle());
+        $this->controller->pushCurrent();
+    }
+
+    public function testARefusedPublishShowsTheFormAsSavedWithoutThePublishButton(): void
+    {
+        $this->controller->popCurrent();
+        $this->enablePanel();
+        $this->approvePage();
+        $this->createAuthor();
+        SecurityToken::disable();
+
+        $response = $this->post(
+            'admin/pages/edit/EditForm/' . $this->page->ID,
+            ['ID' => $this->page->ID, 'Title' => 'Changed in the same click', 'action_publish' => 1],
+            ['X-Requested-With' => 'XMLHttpRequest', 'X-Pjax' => 'CurrentForm']
+        );
+        $body = (string)json_decode((string)$response->getBody(), true)['CurrentForm'];
+
+        $this->assertStringContainsString('changed since it was approved', $body);
+        $this->assertStringContainsString('Changed in the same click', $body);
+        $this->assertStringNotContainsString('name="action_publish"', $body);
         $this->assertNull($this->liveTitle());
         $this->controller->pushCurrent();
     }
