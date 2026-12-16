@@ -106,6 +106,20 @@ describe('finished workflow status', () => {
   });
 });
 
+describe('step problems', () => {
+  it('shows what a step still needs on its card and its row', () => {
+    const steps = [{ id: 'n', title: 'Email the author', type: STEP_TYPES.NOTIFICATION, config: {}, transitions: [] }];
+    const problemFor = () => 'Needs a From address';
+
+    const row = renderToString(
+      <BuilderStepSection modifier="approved" label="When approved" help="" steps={steps} selectedId={null} onSelect={() => {}} problemFor={problemFor} />
+    );
+
+    expect(row).toContain('Needs a From address');
+    expect(row).toContain('Send an email');
+  });
+});
+
 describe('accessible markup', () => {
   const trackerSteps = [
     { id: 'submitted', title: 'Submitted', status: 'completed' },
@@ -141,6 +155,18 @@ describe('accessible markup', () => {
     ]);
     expect(connectorStatus(STEP_STATUS.COMPLETED, STEP_STATUS.REJECTED)).toBe(STEP_STATUS.REJECTED);
     expect(connectorStatus(STEP_STATUS.COMPLETED, STEP_STATUS.ACTIVE)).toBe(STEP_STATUS.COMPLETED);
+    expect(connectorStatus(STEP_STATUS.REJECTED, STEP_STATUS.SKIPPED)).toBe(STEP_STATUS.PENDING);
+  });
+
+  it('names steps a finished workflow never reached', () => {
+    const html = renderToString(<StepTracker steps={[
+      { id: 'review', title: 'Review', status: 'rejected' },
+      { id: 'sign-off', title: 'Sign-off', status: 'skipped' },
+    ]} currentIndex={0}
+    />);
+
+    expect(html).toContain('workflow-tracker__step--skipped');
+    expect(html).toContain(', Not reached');
   });
 
   it('gives View Details an accessible name that matches its text', () => {

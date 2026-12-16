@@ -315,6 +315,18 @@ $wf-transition-normal: 0.25s ease;
       color: $cms-text-light;
     }
 
+    // Never reached: drawn like a step still to come, but outlined dashed
+    // so it doesn't read as waiting.
+    &--skipped .workflow-tracker__dot {
+      border: rem(1) dashed $cms-border-default;
+      background: $cms-white;
+      color: $cms-text-light;
+    }
+
+    &--skipped .workflow-tracker__label {
+      color: $cms-text-light;
+    }
+
     &--rejected .workflow-tracker__dot {
       background: $cms-text-danger;
       color: $cms-white;

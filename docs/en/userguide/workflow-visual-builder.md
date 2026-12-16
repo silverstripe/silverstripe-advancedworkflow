@@ -48,8 +48,8 @@ CMS. Select the notification step to change the wording. A notification step wit
 
 The builder doesn't set a sender for these emails, so they come from the site's default email address. If your site
 has no default address, the builder marks the *From address* as required on each notification step you add or change,
-and the workflow can't be saved until those steps have one. Notification steps you leave as they are keep saving
-without one.
+and the workflow can't be saved until those steps have one. Those steps say "Needs a From address" in the stage list
+until you add one. Notification steps you leave as they are keep saving without one.
 
 When nothing follows a stage, its approval reads "If approved → End of workflow": approving the content at that stage
 finishes the workflow as approved. Where an approval leads to the first step of another stage, the builder names the

@@ -135,8 +135,9 @@ export const configFieldsFor = (type, { requiresSender = false } = {}) => {
   return fields[type] || null;
 };
 
-// Icon + plain-language copy per step type. `role` explains, in one
-// short line, why the step exists inside a stage.
+// Icon + plain-language copy per step type. `label` names the type wherever
+// the step is used; `stageLabel`, where there is one, names it as part of a
+// review stage. `role` explains, in one short line, what the step does.
 const typeMeta = () => ({
   [STEP_TYPES.APPROVAL]: {
     icon: 'approval',
@@ -149,8 +150,9 @@ const typeMeta = () => ({
   },
   [STEP_TYPES.ASSIGN]: {
     icon: 'assignment',
-    label: i18n._t('WorkflowBuilder.ASSIGN_LABEL', 'Assign reviewers'),
-    role: i18n._t('WorkflowBuilder.ASSIGN_ROLE', 'Decides who is responsible for the review.'),
+    label: i18n._t('WorkflowBuilder.ASSIGN_TYPE_LABEL', 'Assign people'),
+    stageLabel: i18n._t('WorkflowBuilder.ASSIGN_LABEL', 'Assign reviewers'),
+    role: i18n._t('WorkflowBuilder.ASSIGN_ROLE', 'Decides who the workflow is assigned to.'),
     description: i18n._t(
       'WorkflowBuilder.ASSIGN_DESCRIPTION',
       'Assigns the workflow to the users and/or groups who handle this stage.'
@@ -158,8 +160,9 @@ const typeMeta = () => ({
   },
   [STEP_TYPES.NOTIFICATION]: {
     icon: 'notification',
-    label: i18n._t('WorkflowBuilder.NOTIFICATION_LABEL', 'Notify reviewers'),
-    role: i18n._t('WorkflowBuilder.NOTIFICATION_ROLE', 'Emails the assigned reviewers so they know to act.'),
+    label: i18n._t('WorkflowBuilder.NOTIFICATION_TYPE_LABEL', 'Send an email'),
+    stageLabel: i18n._t('WorkflowBuilder.NOTIFICATION_LABEL', 'Notify reviewers'),
+    role: i18n._t('WorkflowBuilder.NOTIFICATION_ROLE', 'Emails the people the workflow is assigned to.'),
     description: i18n._t('WorkflowBuilder.NOTIFICATION_DESCRIPTION', 'Sends an email to the assigned users/groups.'),
   },
   [STEP_TYPES.PUBLISH]: {

@@ -21,6 +21,7 @@ export default function StageCard({
   stepTitle,
   canRemove = () => true,
   canRemoveStage = true,
+  problemFor = () => null,
   onSelectStep,
   onAddSupport,
   onRemoveSupport,
@@ -48,6 +49,7 @@ export default function StageCard({
           <span className="wf-builder__substep-info">
             <span className="wf-builder__substep-title">{step.title}</span>
             <span className="wf-builder__substep-role">{meta.role}</span>
+            {problemFor(step) && <span className="wf-builder__substep-problem">{problemFor(step)}</span>}
           </span>
           {isGate && (
             <span
@@ -98,7 +100,7 @@ export default function StageCard({
               title={meta.description}
               onClick={() => onAddSupport(stage.id, type)}
             >
-              <Icon name="plus" /> {meta.label}
+              <Icon name="plus" /> {meta.stageLabel || meta.label}
             </button>
           );
         })}

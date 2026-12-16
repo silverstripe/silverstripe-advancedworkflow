@@ -8,6 +8,7 @@ import { WORKFLOW_FORM_ACTION } from '../lib/cmsForm';
 import { transitionVariant } from '../lib/transitionVariant';
 import useDialogFocus from '../lib/useDialogFocus';
 import useDomId from '../lib/domId';
+import { formatFullDate } from '../lib/dates';
 import { FINISHED_STATE, isTurnedDown, resolveFinishedState } from '../lib/workflowState';
 
 const finishedNotice = (state) => ({
@@ -84,7 +85,7 @@ const WorkflowDetailPanel = ({ data, onClose, onTransition }) => {
                 <p>
                   {i18n.inject(
                     i18n._t('WorkflowPanel.REJECTED_BY', 'By {author} on {date}'),
-                    { author: data.history[0].author, date: data.history[0].date }
+                    { author: data.history[0].author, date: formatFullDate(data.history[0].date) }
                   )}
                 </p>
               )}

@@ -17,7 +17,7 @@ import {
   setDefaultTitles,
   setSupportEnabled,
   appendAuthorNotification,
-  entryStepId,
+  stageEntries,
 } from '../lib/workflowStages';
 import { metaFor } from '../lib/stepMeta';
 import { getFormValue, setFormValue, setTrackedFormValue } from '../lib/cmsForm';
@@ -212,6 +212,17 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
 
   const isRemovable = (step) => definition.canDeleteSteps || String(step.id).startsWith(NEW_STEP_PREFIX);
 
+  // What a step still needs before the server will save it, shown on its
+  // card so the editor can find it.
+  const problemFor = (step) => (
+    Boolean(data.meta.requiresSender)
+    && step.type === STEP_TYPES.NOTIFICATION
+    && isNewOrChanged(step, definition.steps)
+    && String((step.config || {}).emailFrom || '').trim() === ''
+      ? i18n._t('WorkflowBuilder.NEEDS_SENDER', 'Needs a From address')
+      : null
+  );
+
   const replaceStep = (changed) => setSteps((current) => current.map((s) => (s.id === changed.id ? changed : s)));
 
   const removeRawStep = (step) => {
@@ -257,15 +268,18 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
     selectStep(id);
   };
 
-  // Stages reuse the same step names, so a step that opens a stage is
-  // named by its stage.
-  const stageNumberByEntryId = new Map(model.stages.map((stage, index) => [entryStepId(stage), index + 1]));
+  // A step that opens a stage is named by its stage: the stage's number and
+  // the title of the step it waits at, rather than of its first step.
+  const stageByEntryId = stageEntries(model);
   const stepTitle = (id) => {
     const found = steps.find((s) => s.id === id);
     if (!found) return '—';
-    const stageNumber = stageNumberByEntryId.get(id);
-    return stageNumber
-      ? i18n.inject(i18n._t('WorkflowBuilder.STAGE_STEP_TITLE', 'Stage {number}: {title}'), { number: stageNumber, title: found.title })
+    const entry = stageByEntryId.get(id);
+    return entry
+      ? i18n.inject(
+        i18n._t('WorkflowBuilder.STAGE_STEP_TITLE', 'Stage {number}: {title}'),
+        entry
+      )
       : found.title;
   };
 
@@ -333,6 +347,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
             stepTitle={stepTitle}
             canRemove={isRemovable}
             canRemoveStage={isRemovableStage(model, stage)}
+            problemFor={problemFor}
             onSelectStep={selectStep}
             onAddSupport={(stageId, type) => setSteps(setSupportEnabled(steps, stageId, type, true, reviewerEmail()))}
             onRemoveSupport={removeSupport}
@@ -401,6 +416,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
         steps={model.approvedOutcome}
         selectedId={selectedId}
         onSelect={selectStep}
+        problemFor={problemFor}
       />
       <BuilderStepSection
         modifier="reject"
@@ -413,6 +429,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
         steps={model.rejection}
         selectedId={selectedId}
         onSelect={selectStep}
+        problemFor={problemFor}
       />
       <BuilderStepSection
         modifier="other"
@@ -424,6 +441,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
         steps={model.otherSteps}
         selectedId={selectedId}
         onSelect={selectStep}
+        problemFor={problemFor}
       />
 
       {hasAnything && (

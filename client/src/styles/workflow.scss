@@ -617,6 +617,14 @@ $wf-tree-trunk-x: $wf-stage-padding-x + $wf-stage-num-size * 0.5;
     margin-bottom: rem(4);
   }
 
+  &__substep-problem {
+    display: block;
+    margin-top: rem(2);
+    color: $cms-text-danger;
+    font-size: rem(12);
+    font-weight: $cms-font-weight-medium;
+  }
+
   &__edit-heading {
     margin: 0;
     font-size: rem(18);

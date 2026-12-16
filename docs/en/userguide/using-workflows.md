@@ -49,7 +49,9 @@ The panel shows where the page is in its workflow:
 The step tracker shows "Submitted", then one step for each stage where someone approves or rejects, then the outcome
 ("Approved" or "Rejected"). Steps that run by themselves, such as assigning reviewers, sending emails and publishing,
 are not shown. If the panel is narrow, only the current stage, a rejected stage and the outcome are labelled; point
-at a step to see its name. Screen readers announce every step and whether it is completed, current or still to come.
+at a step to see its name. Once a workflow has finished, stages it never reached, such as later stages after a
+rejection, are marked "Not reached". Screen readers announce every step and whether it is completed, current, still to
+come or not reached.
 
 While the workflow is running, users who can view its details also see who it is assigned to. When several people or
 groups are assigned, the first one is shown.

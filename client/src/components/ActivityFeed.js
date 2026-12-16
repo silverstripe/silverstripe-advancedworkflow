@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import i18n from 'i18n';
 import Icon from './Icon';
+import { formatFullDate, formatRelativeDate } from '../lib/dates';
 
 const ACTION_ICONS = Object.freeze({
   approval: 'approval',
@@ -18,46 +19,6 @@ const actionLabel = (actionType) => ({
   assignment: i18n._t('WorkflowPanel.ACTIVITY_ASSIGNMENT', 'Assignment'),
   publish: i18n._t('WorkflowPanel.ACTIVITY_PUBLISH', 'Publish'),
 }[actionType] || i18n._t('WorkflowPanel.ACTIVITY_ACTION', 'Action'));
-
-// Dates follow the browser's locale.
-const DATE_LOCALE = undefined;
-
-const formatRelativeDate = (dateStr) => {
-  if (!dateStr) return '';
-
-  const date = new Date(dateStr.replace(' ', 'T'));
-  const now = new Date();
-  const diffMs = now - date;
-  const diffSecs = Math.floor(diffMs / 1000);
-  const diffMins = Math.floor(diffSecs / 60);
-  const diffHours = Math.floor(diffMins / 60);
-  const diffDays = Math.floor(diffHours / 24);
-
-  if (diffSecs < 60) return i18n._t('WorkflowPanel.JUST_NOW', 'Just now');
-  if (diffMins < 60) return i18n.inject(i18n._t('WorkflowPanel.MINUTES_AGO', '{count}m ago'), { count: diffMins });
-  if (diffHours < 24) return i18n.inject(i18n._t('WorkflowPanel.HOURS_AGO', '{count}h ago'), { count: diffHours });
-  if (diffDays < 7) return i18n.inject(i18n._t('WorkflowPanel.DAYS_AGO', '{count}d ago'), { count: diffDays });
-
-  return date.toLocaleDateString(DATE_LOCALE, {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  });
-};
-
-const formatFullDate = (dateStr) => {
-  if (!dateStr) return '';
-
-  const date = new Date(dateStr.replace(' ', 'T'));
-
-  return date.toLocaleDateString(DATE_LOCALE, {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-};
 
 const ActivityEntry = ({ entry }) => {
   const hasComment = entry.comment && entry.comment.trim() !== '';

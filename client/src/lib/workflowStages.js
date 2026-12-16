@@ -364,6 +364,18 @@ export const entryStepId = (stage) => {
 // ------------------------------------------------------------
 
 // Deep-clone a step so edits never touch the caller's objects.
+/**
+ * Where each stage starts, for naming a transition into it: the stage's
+ * number and the title of the step it waits at.
+ *
+ * @param {{stages: Array}} model from buildStages
+ * @returns {Map<string, {number: number, title: string}>} keyed by the stage's entry step id
+ */
+export const stageEntries = (model) => new Map(model.stages.map((stage, index) => [
+  entryStepId(stage),
+  { number: index + 1, title: stage.anchor.title },
+]));
+
 const cloneStep = (step) => ({
   ...step,
   config: { ...(step.config || {}) },

@@ -7,6 +7,7 @@ export const STEP_STATUS = Object.freeze({
   ACTIVE: 'active',
   PENDING: 'pending',
   REJECTED: 'rejected',
+  SKIPPED: 'skipped',
 });
 
 const statusLabel = (status) => ({
@@ -14,6 +15,7 @@ const statusLabel = (status) => ({
   [STEP_STATUS.ACTIVE]: i18n._t('WorkflowPanel.STEP_CURRENT', 'Current step'),
   [STEP_STATUS.PENDING]: i18n._t('WorkflowPanel.STEP_PENDING', 'Pending'),
   [STEP_STATUS.REJECTED]: i18n._t('WorkflowPanel.STEP_REJECTED', 'Rejected'),
+  [STEP_STATUS.SKIPPED]: i18n._t('WorkflowPanel.STEP_SKIPPED', 'Not reached'),
 }[status] || status);
 
 const dotMark = (status, number, compact) => {
@@ -37,11 +39,13 @@ const stepStatus = (step, index, currentIndex, isRejected) => {
 
 /**
  * The line between two steps shows whether the workflow travelled it: not
- * when either end is still to come, in the rejection colour when it led to
+ * when either end is still to come or was never reached, in the rejection colour when it led to
  * or from a rejection, and as completed otherwise.
  */
+const NOT_TRAVELLED = Object.freeze([STEP_STATUS.PENDING, STEP_STATUS.SKIPPED]);
+
 export const connectorStatus = (fromStatus, toStatus) => {
-  if (fromStatus === STEP_STATUS.PENDING || toStatus === STEP_STATUS.PENDING) return STEP_STATUS.PENDING;
+  if (NOT_TRAVELLED.includes(fromStatus) || NOT_TRAVELLED.includes(toStatus)) return STEP_STATUS.PENDING;
   if (fromStatus === STEP_STATUS.REJECTED || toStatus === STEP_STATUS.REJECTED) return STEP_STATUS.REJECTED;
   return STEP_STATUS.COMPLETED;
 };

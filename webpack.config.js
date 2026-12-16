@@ -13,7 +13,7 @@ const config = [
   new JavascriptWebpackConfig('js', PATHS, 'symbiote/silverstripe-advancedworkflow')
     .setEntry({
       advancedworkflow: `${PATHS.SRC}/bundles/bundle.js`,
-      // Workflow status panel and visual builder, loaded on every CMS screen
+      // Workflow status panel and visual builder, required by the forms that show them
       'workflow-ui': `${PATHS.SRC}/main.js`,
     })
     .getConfig(),

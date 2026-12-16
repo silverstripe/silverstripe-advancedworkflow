@@ -12,6 +12,7 @@ import {
   insertPublishStage,
   removeStage,
   isRemovableStage,
+  stageEntries,
   setSupportEnabled,
   appendApprovedSteps,
   appendAuthorNotification,
@@ -559,5 +560,14 @@ describe('removing the publish stage', () => {
     expect(m.stages[0].approveTargetId).toBe(authorAssign.id);
     expect(next.some((s) => s.type === STEP_TYPES.END && !s.transitions.length
       && !next.some((o) => o.transitions.some((t) => t.nextStepId === s.id)))).toBe(false);
+  });
+});
+
+describe('stageEntries', () => {
+  it('names each stage by its number and the step it waits at', () => {
+    const entries = stageEntries(buildStages(exampleSteps()));
+
+    expect(entries.get('1')).toEqual({ number: 1, title: 'Content Review' });
+    expect(entries.get('4')).toEqual({ number: 2, title: 'Editorial Sign-off' });
   });
 });
