@@ -53,32 +53,6 @@ enum WorkflowStepType: string
     }
 
     /**
-     * Human-readable label for the builder UI.
-     */
-    public function label(): string
-    {
-        return match ($this) {
-            WorkflowStepType::Approval => 'Approval',
-            WorkflowStepType::Notification => 'Notification',
-            WorkflowStepType::Publish => 'Publish',
-            WorkflowStepType::Unpublish => 'Unpublish',
-            WorkflowStepType::Assign => 'Assign Users',
-            WorkflowStepType::SetProperty => 'Set Property',
-            WorkflowStepType::Cancel => 'Reject / Cancel',
-            WorkflowStepType::End => 'End',
-        };
-    }
-
-    /**
-     * Whether this step branches (i.e. has distinct approve/reject outcomes).
-     * Only approval steps block and wait on multiple outbound transitions.
-     */
-    public function supportsBranches(): bool
-    {
-        return $this === WorkflowStepType::Approval;
-    }
-
-    /**
      * Whether this step assigns users/groups (has the many_many relations).
      */
     public function assignsUsers(): bool
@@ -87,24 +61,34 @@ enum WorkflowStepType: string
     }
 
     /**
-     * Resolve the builder step type for a stored WorkflowAction instance/class.
-     * A plain WorkflowAction is an End step. Other unknown subclasses fall back
-     * to Approval so an unrecognised action is still represented (and never
+     * Resolve the builder step type for a stored WorkflowAction class. A plain
+     * WorkflowAction is an End step. Other unknown subclasses fall back to
+     * Approval so an unrecognised action is still represented (and never
      * silently dropped); saving keeps their class unless the type is changed.
      *
      * @param class-string<WorkflowAction>|string $className
      */
     public static function fromActionClass(string $className): WorkflowStepType
     {
-        // Exact match first — cheap and avoids autoloading.
+        return WorkflowStepType::tryFromActionClass($className) ?? WorkflowStepType::Approval;
+    }
+
+    /**
+     * The step type of a WorkflowAction class, or null for a project-specific
+     * class that extends none of the known action classes.
+     *
+     * @param class-string<WorkflowAction>|string $className
+     */
+    public static function tryFromActionClass(string $className): ?WorkflowStepType
+    {
         foreach (WorkflowStepType::cases() as $case) {
             if ($case->actionClass() === $className) {
                 return $case;
             }
         }
 
-        // Fall back to inheritance so project-specific subclasses map to their
-        // nearest known base type (most specific base classes checked first).
+        // Most specific base classes first, so project subclasses map to
+        // their nearest known type.
         $bySpecificity = [
             WorkflowStepType::Assign,
             WorkflowStepType::Notification,
@@ -121,7 +105,7 @@ enum WorkflowStepType: string
             }
         }
 
-        return WorkflowStepType::Approval;
+        return null;
     }
 
     /**

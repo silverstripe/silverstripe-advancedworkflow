@@ -10,7 +10,9 @@ use SilverStripe\Control\HTTPRequest;
 use SilverStripe\Control\Session;
 use SilverStripe\Core\Config\Config;
 use SilverStripe\Core\Injector\Injector;
-use SilverStripe\Dev\SapphireTest;
+use SilverStripe\Core\Validation\ValidationException;
+use SilverStripe\Dev\FunctionalTest;
+use SilverStripe\Versioned\Versioned;
 use SilverStripe\Forms\FieldList;
 use SilverStripe\Security\Group;
 use SilverStripe\Security\InheritedPermissions;
@@ -24,11 +26,12 @@ use Symbiote\AdvancedWorkflow\Services\WorkflowService;
 
 /**
  * WorkflowService.enable_workflow_panel switches pages between the classic
- * action bar workflow buttons and the workflow status panel.
+ * action bar workflow buttons and the workflow status panel, and lets an
+ * approval open publishing on pages that show the panel.
  *
  * @phpcs:disable SlevomatCodingStandard.TypeHints.PropertyTypeHint
  */
-class WorkflowPanelFlagTest extends SapphireTest
+class WorkflowApplicableTest extends FunctionalTest
 {
     protected $usesDatabase = true;
 
@@ -96,6 +99,15 @@ class WorkflowPanelFlagTest extends SapphireTest
         $this->assertFalse($service->rendersWorkflowPanelFor(Member::create()));
     }
 
+    public function testPanelNeverRendersForArchivedPages(): void
+    {
+        $this->enablePanel();
+        $this->page->doArchive();
+        $archived = Versioned::get_including_deleted(SiteTree::class)->byID($this->page->ID);
+
+        $this->assertFalse(Injector::inst()->get(WorkflowService::class)->rendersWorkflowPanelFor($archived));
+    }
+
     public function testPanelNeverRendersWhenDisabled(): void
     {
         $this->assertFalse(Injector::inst()->get(WorkflowService::class)->rendersWorkflowPanelFor($this->page));
@@ -158,6 +170,18 @@ class WorkflowPanelFlagTest extends SapphireTest
         $this->assertFalse($this->page->canPublish($this->createAuthor()));
     }
 
+    public function testWorkflowThatCompletesWithoutAnApprovalNeverOpensPublishing(): void
+    {
+        $this->enablePanel();
+        // The definition's only step has no transitions, so it completes at once.
+        Injector::inst()->get(WorkflowService::class)->startWorkflow($this->page, $this->definition->ID);
+        $instance = WorkflowInstance::get()->filter('TargetID', $this->page->ID)->first();
+
+        $this->assertSame(WorkflowInstance::STATUS_COMPLETE, $instance->WorkflowStatus);
+        $this->assertSame(WorkflowOutcome::Undecided->value, (int)$instance->Outcome);
+        $this->assertFalse($this->page->canPublish($this->createAuthor()));
+    }
+
     public function testEditAfterApprovalRevokesPublishWhenPanelEnabled(): void
     {
         $this->enablePanel();
@@ -167,6 +191,69 @@ class WorkflowPanelFlagTest extends SapphireTest
         $this->page->write();
 
         $this->assertFalse($this->page->canPublish($this->createAuthor()));
+    }
+
+    public function testApprovedContentCanBePublishedByAnAuthor(): void
+    {
+        $this->enablePanel();
+        $this->approvePage();
+        $this->createAuthor();
+
+        SiteTree::get()->byID($this->page->ID)->publishRecursive();
+
+        $this->assertSame('Flagged page', $this->liveTitle());
+    }
+
+    public function testAuthorCannotPublishContentChangedSinceTheApproval(): void
+    {
+        $this->enablePanel();
+        $this->approvePage();
+        $this->createAuthor();
+
+        $page = SiteTree::get()->byID($this->page->ID);
+        $page->Title = 'Changed after approval';
+        $page->write();
+
+        try {
+            $page->publishRecursive();
+            $this->fail('Unapproved content must not be published');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString('changed since it was approved', $exception->getMessage());
+        }
+
+        $this->assertNull($this->liveTitle());
+    }
+
+    public function testEditingAndPublishingInOneClickDoesNotPublishTheEdit(): void
+    {
+        $this->controller->popCurrent();
+        $this->enablePanel();
+        $this->approvePage();
+        $this->createAuthor();
+
+        $this->get('admin/pages/edit/show/' . $this->page->ID);
+        $response = $this->submitForm('Form_EditForm', 'action_publish', ['Title' => 'Changed in the same click']);
+
+        $this->assertStringContainsString('changed since it was approved', $response->getBody());
+        $this->assertNull($this->liveTitle());
+        $this->controller->pushCurrent();
+    }
+
+    public function testPublishingWithoutTheFlagIsUnchanged(): void
+    {
+        $this->approvePage();
+
+        $page = SiteTree::get()->byID($this->page->ID);
+        $page->Title = 'Changed after approval';
+        $page->write();
+        $page->publishRecursive();
+
+        $this->assertSame('Changed after approval', $this->liveTitle());
+    }
+
+    private function liveTitle(): ?string
+    {
+        return Versioned::get_by_stage(SiteTree::class, Versioned::LIVE)->byID($this->page->ID)?->Title;
     }
 
     private function enablePanel(): void
@@ -215,7 +302,7 @@ class WorkflowPanelFlagTest extends SapphireTest
      */
     private function createAuthor(): Member
     {
-        $author = $this->createMemberWithPermission('CMS_ACCESS_CMSMain');
+        $author = $this->createMemberWithPermission(['CMS_ACCESS_CMSMain', 'VIEW_DRAFT_CONTENT']);
         $this->logInAs($author);
 
         return $author;

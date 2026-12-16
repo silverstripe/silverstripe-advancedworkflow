@@ -224,6 +224,16 @@ class WorkflowInstance extends DataObject
     }
 
     /**
+     * Workflows that completed before outcomes were stored get one, so the
+     * status panel can tell an old rejection from an old approval.
+     */
+    public function requireDefaultRecords()
+    {
+        parent::requireDefaultRecords();
+        Injector::inst()->get(WorkflowApprovalService::class)->backfillOutcomes();
+    }
+
+    /**
      * Update the current state of the workflow
      *
      * Typically, this is triggered by someone modifiying the workflow instance via the modeladmin form

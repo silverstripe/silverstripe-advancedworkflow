@@ -4,23 +4,31 @@ declare(strict_types=1);
 
 namespace Symbiote\AdvancedWorkflow\Services;
 
+use LogicException;
+use SilverStripe\Control\Email\Email;
 use SilverStripe\Core\Injector\Injectable;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\ORM\DB;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowAction;
+use Symbiote\AdvancedWorkflow\DataObjects\WorkflowActionInstance;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
+use Symbiote\AdvancedWorkflow\DataObjects\WorkflowInstance;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowTransition;
 use Symbiote\AdvancedWorkflow\Enum\WorkflowStepType;
+use Symbiote\AdvancedWorkflow\Enum\WorkflowTransitionDecision;
 
 /**
  * Loads and saves WorkflowDefinitions for the visual workflow builder UI.
  *
  * Saving is NON-DESTRUCTIVE and SUBCLASS-AWARE: existing actions and
- * transitions are reconciled in place (matched, updated, created, or deleted)
- * so that configuration the builder does not itself edit — email templates,
- * publish delays, user/group assignments, transition restrictions — is
- * preserved across saves, and each step persists as its real executable
+ * transitions are reconciled in place (matched by ID, updated, created, or
+ * deleted) so that configuration the builder does not itself edit — email
+ * templates, publish delays, user/group assignments, transition restrictions —
+ * is preserved across saves, and each step persists as its real executable
  * WorkflowAction subclass rather than a bare base action.
+ *
+ * The builder only edits definitions WorkflowStageInspector can model, and
+ * validateSteps() refuses anything else before a save changes a step.
  */
 class WorkflowBuilderService
 {
@@ -77,6 +85,13 @@ class WorkflowBuilderService
      */
     private const INTEGER_CONFIG_KEYS = ['publishDelay', 'unpublishDelay'];
 
+    /**
+     * Values of WorkflowTransition.Type.
+     *
+     * @var array<int, string>
+     */
+    private const TRANSITION_TYPES = ['Active', 'Passive'];
+
     private const REVISION_ALGORITHM = 'sha256';
 
     /**
@@ -92,98 +107,195 @@ class WorkflowBuilderService
             return null;
         }
 
-        $steps = [];
+        $steps = $this->getStoredSteps($definition);
+        $runningCounts = $this->getRunningCounts($definition);
 
-        foreach ($definition->Actions()->sort('Sort') as $action) {
-            $steps[] = $this->actionToStep($action);
+        foreach ($steps as $index => $step) {
+            $steps[$index]['runningCount'] = $runningCounts[(int)$step['id']] ?? 0;
         }
 
+        $problems = $steps === [] ? [] : $this->getInspector()->getProblems($steps);
         $definitionUserIds = $this->toIntList($definition->Users()->column('ID'));
 
         return [
             'id' => (int)$definition->ID,
             'title' => $definition->Title,
-            'description' => $definition->Description,
-            'initialActionButtonText' => $definition->InitialActionButtonText,
-            'remindDays' => (int)$definition->RemindDays,
             'revision' => $this->getRevision($definition),
-            'groupIds' => $this->toIntList($definition->Groups()->column('ID')),
-            'userIds' => $definitionUserIds,
+            'editable' => $problems === [],
+            'problems' => $problems,
+            'canDeleteSteps' => WorkflowAction::create(['WorkflowDefID' => $definition->ID])->canDelete(),
             'steps' => $steps,
             // Labels for the already-selected users only, so the picker can show
             // their chips without loading the full member list.
-            'userLabels' => $this->resolveUserLabels($definitionUserIds, $steps),
+            'userLabels' => $this->getAssigneeService()->getMemberLabels(
+                array_merge($definitionUserIds, ...array_map(
+                    static fn (array $step): array => $step['config']['userIds'] ?? [],
+                    $steps
+                ))
+            ),
         ];
     }
 
     /**
-     * Collect every referenced user id (definition-level + per-step assignments)
-     * and resolve display labels for them.
-     *
-     * @param array<int, int> $definitionUserIds
-     * @param array<int, array<string, mixed>> $steps
-     * @return array<int, string>
-     */
-    private function resolveUserLabels(array $definitionUserIds, array $steps): array
-    {
-        $ids = $definitionUserIds;
-
-        foreach ($steps as $step) {
-            $stepUserIds = $step['config']['userIds'] ?? [];
-            if (is_array($stepUserIds)) {
-                $ids = array_merge($ids, $stepUserIds);
-            }
-        }
-
-        $ids = array_values(array_unique(array_map('intval', $ids)));
-
-        if ($ids === []) {
-            return [];
-        }
-
-        return Injector::inst()->get(WorkflowStatusService::class)->getUserLabels($ids);
-    }
-
-    /**
-     * Map a stored WorkflowAction to the builder's step representation.
+     * Settings the builder needs that do not depend on one definition.
      *
      * @return array<string, mixed>
      */
-    private function actionToStep(WorkflowAction $action): array
+    public function getBuilderMeta(): array
     {
-        $type = WorkflowStepType::fromActionClass(get_class($action));
-        $transitions = [];
-        $branches = [];
+        return [
+            'groups' => $this->getAssigneeService()->getGroupOptions(),
+            // Users are searched on demand (searchUsers), so a site with many
+            // accounts does not bloat this payload.
+            'users' => [],
+            // Without a site-wide sender, a notify step with no From address
+            // can't send, and the workflow stops on it.
+            'requiresSender' => !$this->hasDefaultSender(),
+        ];
+    }
 
-        foreach ($action->Transitions() as $transition) {
-            $nextAction = $transition->NextAction();
+    /**
+     * A fingerprint of the definition's steps exactly as the builder loads
+     * them: titles, types, config, transitions, decisions and assignees. The
+     * builder sends back the revision it loaded, so steps changed elsewhere in
+     * the meantime (for example on the Main tab) are never overwritten by a
+     * stale copy.
+     */
+    public function getRevision(WorkflowDefinition $definition): string
+    {
+        $steps = $this->getStoredSteps($definition);
 
-            if (!$nextAction instanceof WorkflowAction || !$nextAction->exists()) {
-                continue;
-            }
+        return $steps === []
+            ? ''
+            : hash(WorkflowBuilderService::REVISION_ALGORITHM, json_encode($steps, JSON_THROW_ON_ERROR));
+    }
 
-            $nextId = (string)$nextAction->ID;
-            $transitions[] = [
-                'id' => (string)$transition->ID,
-                'title' => $transition->Title,
-                'nextStepId' => $nextId,
-                'transitionType' => $transition->Type,
-                'userIds' => $this->toIntList($transition->Users()->column('ID')),
-                'groupIds' => $this->toIntList($transition->Groups()->column('ID')),
-            ];
+    /**
+     * Whether a revision sent back by the builder still describes the stored steps.
+     */
+    public function isCurrentRevision(WorkflowDefinition $definition, string $revision): bool
+    {
+        return hash_equals($this->getRevision($definition), $revision);
+    }
 
-            // Derived approve/reject view retained for the current UI.
-            $branches[$this->resolveBranchType($transition->Title)] = ['nextStepId' => $nextId];
+    /**
+     * Why the builder's steps can't be saved onto the definition: badly formed
+     * steps, a shape the builder can't model, missing permissions, or a notify
+     * step that has nobody to send from.
+     *
+     * @param array<int, mixed> $steps
+     * @return array<int, string> Problems, worded for editors. Empty when the steps can be saved.
+     */
+    public function validateSteps(WorkflowDefinition $definition, array $steps): array
+    {
+        $errors = $this->getPayloadErrors($steps);
+
+        if ($errors !== []) {
+            return $errors;
         }
 
-        return [
-            'id' => (string)$action->ID,
-            'title' => $action->Title,
-            'type' => $type->value,
-            'config' => $this->extractConfig($action, $type),
-            'transitions' => $transitions,
-            'branches' => $branches,
-        ];
+        $stored = $definition->exists() ? $this->getStoredSteps($definition) : [];
+
+        if ($stored !== [] && $this->getInspector()->getProblems($stored) !== []) {
+            return [_t(
+                __CLASS__ . '.NOT_EDITABLE',
+                'This workflow has steps the visual builder can\'t show, so it can only be changed on the Main tab.'
+            )];
+        }
+
+        return array_merge(
+            $this->getInspector()->getProblems($steps),
+            $this->getPermissionErrors($definition, $steps),
+            $this->getSenderErrors($definition, $steps)
+        );
+    }
+
+    /**
+     * Save the builder's steps onto a definition. Existing actions and
+     * transitions are reconciled in place; the definition's own fields are
+     * left to the CMS form.
+     *
+     * @param array<int, array<string, mixed>> $steps
+     * @throws LogicException When the steps fail validateSteps().
+     */
+    public function saveSteps(WorkflowDefinition $definition, array $steps): void
+    {
+        $errors = $this->validateSteps($definition, $steps);
+
+        if ($errors !== []) {
+            throw new LogicException(implode(' ', $errors));
+        }
+
+        DB::get_conn()->withTransaction(function () use ($definition, $steps): void {
+            $actionMap = $this->reconcileActions($definition, $steps);
+
+            foreach ($steps as $step) {
+                $this->reconcileActionTransitions($actionMap[(string)$step['id']], $step['transitions'], $actionMap);
+            }
+        });
+    }
+
+    /**
+     * The definition's stored steps in the builder's shape, in run order.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function getStoredSteps(WorkflowDefinition $definition): array
+    {
+        $graph = WorkflowGraph::fromDefinition($definition);
+        $steps = [];
+
+        foreach ($graph->getActions() as $actionId => $action) {
+            $type = WorkflowStepType::fromActionClass($action->ClassName);
+            $transitions = [];
+
+            foreach ($graph->getTransitionsOf($actionId) as $transition) {
+                $transitions[] = [
+                    'id' => (string)$transition->ID,
+                    'title' => $transition->Title,
+                    'nextStepId' => (string)$transition->NextActionID,
+                    'decision' => $graph->decisionFor($transition)->clientValue(),
+                    'transitionType' => $transition->Type,
+                    'userIds' => $this->toIntList($transition->Users()->column('ID')),
+                    'groupIds' => $this->toIntList($transition->Groups()->column('ID')),
+                ];
+            }
+
+            $steps[] = [
+                'id' => (string)$actionId,
+                'title' => $action->Title,
+                'type' => $type->value,
+                'config' => $this->extractConfig($action, $type),
+                'transitions' => $transitions,
+            ];
+        }
+
+        return $steps;
+    }
+
+    /**
+     * How many running workflows are waiting at each step, so the builder can
+     * warn before a save removes one.
+     *
+     * @return array<int, int> Action ID => count.
+     */
+    private function getRunningCounts(WorkflowDefinition $definition): array
+    {
+        $currentRunIds = WorkflowInstance::get()
+            ->filter([
+                'DefinitionID' => $definition->ID,
+                'WorkflowStatus' => ['Active', 'Paused'],
+            ])
+            ->column('CurrentActionID');
+        $currentRunIds = $this->toIntList($currentRunIds);
+
+        if ($currentRunIds === []) {
+            return [];
+        }
+
+        return array_count_values(
+            $this->toIntList(WorkflowActionInstance::get()->byIDs($currentRunIds)->column('BaseActionID'))
+        );
     }
 
     /**
@@ -208,87 +320,164 @@ class WorkflowBuilderService
     }
 
     /**
-     * A fingerprint of the definition's steps and transitions, including their
-     * user and group assignments. The builder sends back the revision it
-     * loaded, so steps changed elsewhere in the meantime (for example through
-     * the Main tab's workflow field) are never overwritten by a stale copy.
+     * Problems with the shape of the posted steps, before they are compared
+     * with anything stored. Anyone can post any JSON, so nothing is assumed.
+     *
+     * @param array<int, mixed> $steps
+     * @return array<int, string>
      */
-    public function getRevision(WorkflowDefinition $definition): string
+    private function getPayloadErrors(array $steps): array
     {
-        $parts = [];
+        $invalid = [_t(
+            __CLASS__ . '.INVALID_STEPS',
+            'The visual builder\'s changes could not be read, so they were not saved. Reload the page and try again.'
+        )];
+        $ids = [];
 
-        foreach ($definition->Actions()->sort('ID') as $action) {
-            $parts[] = $this->revisionPart(
-                'action',
-                $action->ID,
-                $action->ClassName,
-                $action->LastEdited,
-                $action->Sort
-            );
-
-            if (WorkflowStepType::fromActionClass($action->ClassName)->assignsUsers()) {
-                $parts[] = $this->assigneePart($action->Users()->column('ID'), $action->Groups()->column('ID'));
+        foreach ($steps as $step) {
+            if (!is_array($step) || !$this->isValidStep($step) || isset($ids[(string)$step['id']])) {
+                return $invalid;
             }
 
-            foreach ($action->Transitions()->sort('ID') as $transition) {
-                $parts[] = $this->revisionPart(
-                    'transition',
-                    $transition->ID,
-                    $transition->NextActionID,
-                    $transition->LastEdited,
-                    $transition->Type
-                );
-                $parts[] = $this->assigneePart($transition->Users()->column('ID'), $transition->Groups()->column('ID'));
-            }
+            $ids[(string)$step['id']] = true;
         }
 
-        if ($parts === []) {
-            return '';
-        }
-
-        return hash(WorkflowBuilderService::REVISION_ALGORITHM, implode('|', $parts));
+        return [];
     }
 
     /**
-     * Whether a revision sent back by the builder still describes the stored steps.
+     * @param array<string, mixed> $step
      */
-    public function isCurrentRevision(WorkflowDefinition $definition, string $revision): bool
+    private function isValidStep(array $step): bool
     {
-        return hash_equals($this->getRevision($definition), $revision);
+        if (!is_string($step['id'] ?? null) || $step['id'] === ''
+            || !is_string($step['title'] ?? null)
+            || WorkflowStepType::tryFrom((string)($step['type'] ?? '')) === null
+            || !is_array($step['config'] ?? null)
+            || !is_array($step['transitions'] ?? null)
+        ) {
+            return false;
+        }
+
+        foreach ($step['transitions'] as $transition) {
+            if (!is_array($transition)
+                || !is_string($transition['nextStepId'] ?? null)
+                || !is_string($transition['title'] ?? null)
+                || WorkflowTransitionDecision::fromClientValue($transition['decision'] ?? null) === null
+                || !in_array($transition['transitionType'] ?? 'Active', WorkflowBuilderService::TRANSITION_TYPES, true)
+            ) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
-     * Save the builder's steps onto a definition. Existing actions and
-     * transitions are reconciled in place; the definition's own fields are
-     * left to the CMS form.
+     * Saving the builder creates, changes and deletes steps and transitions,
+     * so each of those needs its own permission, as it does on the Main tab.
      *
      * @param array<int, array<string, mixed>> $steps
+     * @return array<int, string>
      */
-    public function saveSteps(WorkflowDefinition $definition, array $steps): void
+    private function getPermissionErrors(WorkflowDefinition $definition, array $steps): array
     {
-        DB::get_conn()->withTransaction(function () use ($definition, $steps): void {
-            $actionMap = $this->reconcileActions($definition, array_values(array_filter($steps, 'is_array')));
-            $this->reconcileTransitions($steps, $actionMap);
-        });
+        $kept = [];
+        $errors = [];
+
+        foreach ($steps as $step) {
+            $kept[(int)$step['id']] = true;
+        }
+
+        $existing = $definition->exists() ? $definition->Actions()->toArray() : [];
+
+        foreach ($existing as $action) {
+            $isKept = isset($kept[(int)$action->ID]);
+            unset($kept[(int)$action->ID]);
+
+            if (!$this->canChangeTransitionsOf($action)) {
+                $errors[] = $this->cannotChangeMessage($action);
+            } elseif ($isKept && !$action->canEdit()) {
+                $errors[] = $this->cannotChangeMessage($action);
+            } elseif (!$isKept && !$action->canDelete()) {
+                $errors[] = _t(
+                    __CLASS__ . '.CANNOT_DELETE',
+                    'You don\'t have permission to remove "{step}".',
+                    ['step' => $action->Title]
+                );
+            }
+        }
+
+        // Whatever is left in $kept matched no stored step, so it is new.
+        if ($kept !== [] && !WorkflowAction::create(['WorkflowDefID' => $definition->ID])->canCreate()) {
+            $errors[] = _t(__CLASS__ . '.CANNOT_CREATE', 'You don\'t have permission to add steps to this workflow.');
+        }
+
+        return $errors;
     }
 
-    private function revisionPart(string $kind, mixed ...$values): string
+    private function cannotChangeMessage(WorkflowAction $action): string
     {
-        return $kind . ':' . implode(',', array_map(static fn ($value) => (string)$value, $values));
+        return _t(
+            __CLASS__ . '.CANNOT_EDIT',
+            'You don\'t have permission to change "{step}".',
+            ['step' => $action->Title]
+        );
+    }
+
+    private function canChangeTransitionsOf(WorkflowAction $action): bool
+    {
+        foreach ($action->Transitions() as $transition) {
+            if (!$transition->canEdit() || !$transition->canDelete()) {
+                return false;
+            }
+        }
+
+        return WorkflowTransition::create(['ActionID' => $action->ID])->canCreate();
     }
 
     /**
-     * @param array<int, mixed> $userIds
-     * @param array<int, mixed> $groupIds
+     * @param array<int, array<string, mixed>> $steps
+     * @return array<int, string>
      */
-    private function assigneePart(array $userIds, array $groupIds): string
+    private function getSenderErrors(WorkflowDefinition $definition, array $steps): array
     {
-        $userIds = $this->toIntList($userIds);
-        $groupIds = $this->toIntList($groupIds);
-        sort($userIds);
-        sort($groupIds);
+        if ($this->hasDefaultSender()) {
+            return [];
+        }
 
-        return 'users:' . implode(',', $userIds) . ';groups:' . implode(',', $groupIds);
+        $storedSenders = [];
+
+        foreach ($definition->exists() ? $definition->Actions() : [] as $action) {
+            $storedSenders[(int)$action->ID] = (string)$action->getField('EmailFrom');
+        }
+
+        $errors = [];
+
+        foreach ($steps as $step) {
+            if ($step['type'] !== WorkflowStepType::Notification->value) {
+                continue;
+            }
+
+            $sender = array_key_exists('emailFrom', $step['config'])
+                ? $step['config']['emailFrom']
+                : ($storedSenders[(int)$step['id']] ?? '');
+
+            if (trim((string)$sender) === '') {
+                $errors[] = _t(
+                    __CLASS__ . '.MISSING_SENDER',
+                    'Enter a From address for "{step}". The site has no default address to send its emails from.',
+                    ['step' => $step['title']]
+                );
+            }
+        }
+
+        return $errors;
+    }
+
+    private function hasDefaultSender(): bool
+    {
+        return !empty(Email::config()->get('admin_email'));
     }
 
     /**
@@ -308,13 +497,12 @@ class WorkflowBuilderService
         $keptIds = [];
 
         foreach (array_values($steps) as $index => $step) {
-            $stepId = (string)($step['id'] ?? '');
-            $existingAction = $existing[(int)$stepId] ?? null;
+            $stepId = (string)$step['id'];
 
             // Sort is 1-based: WorkflowAction::onBeforeWrite() treats a falsy
             // Sort (0) as "unset" and reassigns MAX(Sort)+1 across the whole
             // table, which would scramble step order on every save.
-            $action = $this->upsertAction($definition, $existingAction, $step, $index + 1);
+            $action = $this->upsertAction($definition, $existing[(int)$stepId] ?? null, $step, $index + 1);
 
             $map[$stepId] = $action;
             $keptIds[(int)$action->ID] = true;
@@ -354,7 +542,7 @@ class WorkflowBuilderService
         array $step,
         int $sort
     ): WorkflowAction {
-        $type = WorkflowStepType::fromValue($step['type'] ?? null);
+        $type = WorkflowStepType::from((string)$step['type']);
         $targetClass = $type->actionClass();
 
         if ($existing instanceof WorkflowAction) {
@@ -367,12 +555,13 @@ class WorkflowBuilderService
             $action = $targetClass::create();
         }
 
-        $action->Title = (string)($step['title'] ?? 'Untitled Step');
+        $title = trim((string)$step['title']);
+        $action->Title = $title !== '' ? $title : _t(__CLASS__ . '.UNTITLED_STEP', 'Untitled step');
         $action->Sort = $sort;
         $action->WorkflowDefID = $definition->ID;
         $action->write();
 
-        $this->applyActionConfig($action, $type, is_array($step['config'] ?? null) ? $step['config'] : []);
+        $this->applyActionConfig($action, $type, $step['config']);
 
         return $action;
     }
@@ -404,74 +593,54 @@ class WorkflowBuilderService
             return;
         }
 
-        if (array_key_exists('userIds', $config) && is_array($config['userIds'])) {
-            $action->Users()->setByIDList($this->toIntList($config['userIds']));
+        $assignees = $this->getAssigneeService();
+
+        if (is_array($config['userIds'] ?? null)) {
+            $action->Users()->setByIDList(
+                $assignees->filterMemberIds($config['userIds'], $action->Users()->column('ID'))
+            );
         }
 
-        if (array_key_exists('groupIds', $config) && is_array($config['groupIds'])) {
-            $action->Groups()->setByIDList($this->toIntList($config['groupIds']));
-        }
-    }
-
-    /**
-     * Reconcile every step's transitions in place.
-     *
-     * @param array<int, array<string, mixed>> $steps
-     * @param array<string, WorkflowAction> $actionMap
-     */
-    private function reconcileTransitions(array $steps, array $actionMap): void
-    {
-        foreach ($steps as $step) {
-            $stepId = (string)($step['id'] ?? '');
-
-            if (!isset($actionMap[$stepId])) {
-                continue;
-            }
-
-            $this->reconcileActionTransitions(
-                $actionMap[$stepId],
-                $this->desiredTransitions($step),
-                $actionMap
+        if (is_array($config['groupIds'] ?? null)) {
+            $action->Groups()->setByIDList(
+                $assignees->filterGroupIds($config['groupIds'], $action->Groups()->column('ID'))
             );
         }
     }
 
     /**
-     * @param array<int, array<string, mixed>> $desired
+     * Reconcile one step's transitions in place. Transitions are matched by
+     * ID only; any without a matching ID are created.
+     *
+     * @param array<int, array<string, mixed>> $specs
      * @param array<string, WorkflowAction> $actionMap
+     * @throws LogicException When a transition leads to a step that is not being saved.
      */
-    private function reconcileActionTransitions(
-        WorkflowAction $action,
-        array $desired,
-        array $actionMap
-    ): void {
+    private function reconcileActionTransitions(WorkflowAction $action, array $specs, array $actionMap): void
+    {
         $existing = [];
-        $existingByTitle = [];
         foreach ($action->Transitions() as $transition) {
             $existing[(int)$transition->ID] = $transition;
-            $existingByTitle[strtolower($transition->Title)] = $transition;
         }
 
         $keptIds = [];
 
-        foreach ($desired as $spec) {
-            $target = $actionMap[$spec['nextStepId']] ?? null;
+        foreach ($specs as $spec) {
+            $target = $actionMap[(string)$spec['nextStepId']] ?? null;
 
             if (!$target instanceof WorkflowAction) {
-                continue;
+                throw new LogicException(sprintf('Transition leads to unknown step "%s"', $spec['nextStepId']));
             }
 
-            $transition = $this->matchTransition($spec, $existing, $existingByTitle)
-                ?? WorkflowTransition::create();
-
+            $id = (int)($spec['id'] ?? 0);
+            $transition = isset($existing[$id]) && !isset($keptIds[$id])
+                ? $existing[$id]
+                : WorkflowTransition::create();
             $transition->Title = (string)$spec['title'];
             $transition->ActionID = $action->ID;
             $transition->NextActionID = $target->ID;
-
-            if (isset($spec['transitionType'])) {
-                $transition->Type = (string)$spec['transitionType'];
-            }
-
+            $transition->Type = (string)($spec['transitionType'] ?? 'Active');
+            $transition->Decision = WorkflowTransitionDecision::fromClientValue($spec['decision'])->value;
             $transition->write();
             $keptIds[(int)$transition->ID] = true;
 
@@ -486,98 +655,23 @@ class WorkflowBuilderService
     }
 
     /**
-     * Find the existing transition a spec refers to — by id first, then title.
-     *
-     * @param array<string, mixed> $spec
-     * @param array<int, WorkflowTransition> $existing
-     * @param array<string, WorkflowTransition> $existingByTitle
-     */
-    private function matchTransition(array $spec, array $existing, array $existingByTitle): ?WorkflowTransition
-    {
-        $id = (int)($spec['id'] ?? 0);
-        if ($id > 0 && isset($existing[$id])) {
-            return $existing[$id];
-        }
-
-        $title = strtolower((string)($spec['title'] ?? ''));
-
-        return $existingByTitle[$title] ?? null;
-    }
-
-    /**
      * @param array<string, mixed> $spec
      */
     private function applyTransitionRestrictions(WorkflowTransition $transition, array $spec): void
     {
-        if (array_key_exists('userIds', $spec) && is_array($spec['userIds'])) {
-            $transition->Users()->setByIDList($this->toIntList($spec['userIds']));
+        $assignees = $this->getAssigneeService();
+
+        if (is_array($spec['userIds'] ?? null)) {
+            $transition->Users()->setByIDList(
+                $assignees->filterMemberIds($spec['userIds'], $transition->Users()->column('ID'))
+            );
         }
 
-        if (array_key_exists('groupIds', $spec) && is_array($spec['groupIds'])) {
-            $transition->Groups()->setByIDList($this->toIntList($spec['groupIds']));
+        if (is_array($spec['groupIds'] ?? null)) {
+            $transition->Groups()->setByIDList(
+                $assignees->filterGroupIds($spec['groupIds'], $transition->Groups()->column('ID'))
+            );
         }
-    }
-
-    /**
-     * Normalise a step's transitions into a common spec list. Prefers an
-     * explicit `transitions` array; falls back to the approve/reject `branches`
-     * shape used by the current UI.
-     *
-     * @param array<string, mixed> $step
-     * @return array<int, array<string, mixed>>
-     */
-    private function desiredTransitions(array $step): array
-    {
-        if (isset($step['transitions']) && is_array($step['transitions'])) {
-            return array_values(array_filter(
-                array_map([$this, 'normaliseTransitionSpec'], $step['transitions']),
-                static fn ($spec) => $spec !== null
-            ));
-        }
-
-        $branches = is_array($step['branches'] ?? null) ? $step['branches'] : [];
-        $specs = [];
-
-        foreach ($branches as $branchName => $branch) {
-            $nextStepId = (string)($branch['nextStepId'] ?? '');
-
-            if ($nextStepId === '') {
-                continue;
-            }
-
-            $specs[] = [
-                'title' => ucfirst((string)$branchName),
-                'nextStepId' => $nextStepId,
-            ];
-        }
-
-        return $specs;
-    }
-
-    /**
-     * @param mixed $raw
-     * @return array<string, mixed>|null
-     */
-    private function normaliseTransitionSpec($raw): ?array
-    {
-        if (!is_array($raw)) {
-            return null;
-        }
-
-        $nextStepId = (string)($raw['nextStepId'] ?? '');
-
-        if ($nextStepId === '') {
-            return null;
-        }
-
-        return [
-            'id' => $raw['id'] ?? null,
-            'title' => (string)($raw['title'] ?? 'Next'),
-            'nextStepId' => $nextStepId,
-            'transitionType' => $raw['transitionType'] ?? null,
-            'userIds' => $raw['userIds'] ?? null,
-            'groupIds' => $raw['groupIds'] ?? null,
-        ];
     }
 
     /**
@@ -593,11 +687,7 @@ class WorkflowBuilderService
         );
     }
 
-    /**
-     * @param mixed $value
-     * @return mixed
-     */
-    private function normaliseConfigValue(string $key, $value)
+    private function normaliseConfigValue(string $key, mixed $value): mixed
     {
         if (in_array($key, WorkflowBuilderService::BOOLEAN_CONFIG_KEYS, true)) {
             return (bool)$value;
@@ -610,11 +700,7 @@ class WorkflowBuilderService
         return $value === null ? '' : (string)$value;
     }
 
-    /**
-     * @param mixed $value
-     * @return mixed
-     */
-    private function denormaliseConfigValue(string $key, $value)
+    private function denormaliseConfigValue(string $key, mixed $value): mixed
     {
         if (in_array($key, WorkflowBuilderService::BOOLEAN_CONFIG_KEYS, true)) {
             return (int)(bool)$value;
@@ -624,7 +710,7 @@ class WorkflowBuilderService
             return (int)$value;
         }
 
-        return (string)$value;
+        return is_scalar($value) ? (string)$value : '';
     }
 
     /**
@@ -636,14 +722,13 @@ class WorkflowBuilderService
         return array_values(array_filter(array_map('intval', $ids), static fn (int $id) => $id > 0));
     }
 
-    private function resolveBranchType(string $transitionTitle): string
+    private function getInspector(): WorkflowStageInspector
     {
-        $lower = strtolower($transitionTitle);
+        return Injector::inst()->get(WorkflowStageInspector::class);
+    }
 
-        if (str_contains($lower, 'reject') || str_contains($lower, 'back') || str_contains($lower, 'change')) {
-            return 'reject';
-        }
-
-        return 'approve';
+    private function getAssigneeService(): WorkflowAssigneeService
+    {
+        return Injector::inst()->get(WorkflowAssigneeService::class);
     }
 }

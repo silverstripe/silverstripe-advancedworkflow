@@ -20,6 +20,7 @@ use SilverStripe\Forms\Tab;
 use SilverStripe\Forms\TabSet;
 use SilverStripe\ORM\CMSPreviewable;
 use SilverStripe\Core\Extension;
+use SilverStripe\Core\Validation\ValidationException;
 use SilverStripe\ORM\DataList;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\ManyManyList;
@@ -345,6 +346,55 @@ class WorkflowApplicable extends Extension
     }
 
     /**
+     * canPublish() sees the record as it is stored, before the CMS saves the
+     * submitted form and publishes it. When only an approval lets the current
+     * user publish, the content about to go live must still be the approved
+     * content, so unapproved edits can't be saved and published in one click.
+     *
+     * @throws ValidationException When the content changed since it was approved.
+     */
+    protected function onBeforePublish(): void
+    {
+        if ($this->isPublishJobRunning() || !$this->reliesOnApprovalToPublish()) {
+            return;
+        }
+
+        if ($this->getApprovalService()->isCurrentContentApproved($this->owner)) {
+            return;
+        }
+
+        throw ValidationException::create(_t(
+            __CLASS__ . '.CHANGED_SINCE_APPROVAL',
+            'This content has changed since it was approved, so it can\'t be published yet. '
+                . 'Submit it for review again.'
+        ));
+    }
+
+    /**
+     * Whether the current user may publish this record only because a
+     * workflow approved it. A running workflow decides publishing itself, and
+     * anything that publishes without a logged-in user is left as it was.
+     */
+    private function reliesOnApprovalToPublish(): bool
+    {
+        $member = Security::getCurrentUser();
+        $service = $this->getWorkflowService();
+
+        if (!$member || !$service->rendersWorkflowPanelFor($this->owner) || $service->getWorkflowFor($this->owner)) {
+            return false;
+        }
+
+        $definition = $service->getDefinitionFor($this->owner);
+
+        return $definition instanceof WorkflowDefinition && !$definition->canWorkflowPublish($member, $this->owner);
+    }
+
+    private function getApprovalService(): WorkflowApprovalService
+    {
+        return Injector::inst()->get(WorkflowApprovalService::class);
+    }
+
+    /**
      * After a workflow item is written, we notify the
      * workflow so that it can take action if needbe
      */
@@ -425,10 +475,12 @@ class WorkflowApplicable extends Extension
             }
         }
 
-        // An approval lifts the workflow's own publish restriction only; the
-        // record's usual publish permissions still decide.
-        if ($this->getWorkflowService()->isWorkflowPanelEnabled()
-            && Injector::inst()->get(WorkflowApprovalService::class)->isCurrentContentApproved($this->owner)
+        // On records that show the status panel, an approval lifts the
+        // workflow's own publish restriction only; the record's usual publish
+        // permissions still decide. onBeforePublish() checks the approval
+        // again against the content that is actually published.
+        if ($this->getWorkflowService()->rendersWorkflowPanelFor($this->owner)
+            && $this->getApprovalService()->isCurrentContentApproved($this->owner)
         ) {
             return null;
         }

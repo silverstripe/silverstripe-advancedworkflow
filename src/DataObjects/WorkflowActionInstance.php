@@ -26,6 +26,7 @@ use SilverStripe\Security\Security;
  * @method WorkflowInstance Workflow()
  * @method WorkflowAction BaseAction()
  * @method Member Member()
+ * @method WorkflowTransition Transition()
  */
 class WorkflowActionInstance extends DataObject
 {
@@ -38,6 +39,8 @@ class WorkflowActionInstance extends DataObject
         'Workflow'   => WorkflowInstance::class,
         'BaseAction' => WorkflowAction::class,
         'Member'     => Member::class,
+        // The transition the workflow left this step through.
+        'Transition' => WorkflowTransition::class,
     );
 
     private static $summary_fields = array(
@@ -221,6 +224,7 @@ class WorkflowActionInstance extends DataObject
     public function actionComplete(WorkflowTransition $transition)
     {
         $this->MemberID = Security::getCurrentUser()->ID;
+        $this->TransitionID = $transition->ID;
         $this->write();
         $this->extend('onActionComplete', $transition);
     }

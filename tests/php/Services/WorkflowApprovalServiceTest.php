@@ -137,6 +137,46 @@ class WorkflowApprovalServiceTest extends SapphireTest
         $this->assertFalse($this->service->isCurrentContentApproved($this->reloadPage()));
     }
 
+    public function testPublishingApprovedContentKeepsItApproved(): void
+    {
+        $this->runReview(WorkflowApprovalServiceTest::APPROVE);
+
+        $this->reloadPage()->publishRecursive();
+        $page = $this->reloadPage();
+
+        $this->assertTrue($this->service->isCurrentContentApproved($page));
+        $this->assertTrue($this->service->isApprovedContentPublished($page));
+    }
+
+    public function testPublishedContentIsNotTheApprovedContentAfterAnEdit(): void
+    {
+        $this->runReview(WorkflowApprovalServiceTest::APPROVE);
+        $page = $this->reloadPage();
+        $page->Title = 'Published without approval';
+        $page->write();
+        $page->publishRecursive();
+
+        $this->assertFalse($this->service->isApprovedContentPublished($this->reloadPage()));
+    }
+
+    public function testBackfillRecordsOutcomesWithoutApprovingOldContent(): void
+    {
+        $approved = $this->runReview(WorkflowApprovalServiceTest::APPROVE);
+        $rejected = $this->runReview(WorkflowApprovalServiceTest::REJECT);
+
+        foreach ([$approved, $rejected] as $instance) {
+            $instance->update(['Outcome' => WorkflowOutcome::Pending->value, 'ContentSignature' => ''])->write();
+        }
+
+        $this->assertSame(2, $this->service->backfillOutcomes());
+        $approved = WorkflowInstance::get()->byID($approved->ID);
+        $this->assertSame(WorkflowOutcome::Approved, $this->service->getOutcome($approved));
+        $rejected = WorkflowInstance::get()->byID($rejected->ID);
+        $this->assertSame(WorkflowOutcome::Rejected, $this->service->getOutcome($rejected));
+        $this->assertEmpty($approved->ContentSignature);
+        $this->assertSame(0, $this->service->backfillOutcomes());
+    }
+
     public function testRecordWithoutWorkflowIsNotApproved(): void
     {
         $this->assertFalse($this->service->isCurrentContentApproved($this->page));

@@ -2,6 +2,7 @@
 
 namespace Symbiote\AdvancedWorkflow\Extensions;
 
+use SilverStripe\CMS\Controllers\CMSMain;
 use SilverStripe\Control\Controller;
 use SilverStripe\Control\HTTPRequest;
 use SilverStripe\Control\RequestHandler;
@@ -141,6 +142,15 @@ class AdvancedWorkflowExtension extends Extension
 
         if (!$record || !$record->canEditWorkflow()) {
             return null;
+        }
+
+        // The status panel promises that approving or rejecting keeps unsaved
+        // edits, so they are saved first when the user may edit the record.
+        if ($this->getOwner() instanceof CMSMain
+            && $service->rendersWorkflowPanelFor($record)
+            && $record->canEdit()
+        ) {
+            $this->saveAsDraftWithAction($form, $record);
         }
 
         $allowedFields = $workflow->getWorkflowFields()->saveableFields();

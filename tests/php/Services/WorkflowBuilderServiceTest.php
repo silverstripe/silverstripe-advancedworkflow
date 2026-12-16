@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace Symbiote\AdvancedWorkflow\Tests\Services;
 
+use LogicException;
+use SilverStripe\Control\Email\Email;
+use SilverStripe\Core\Config\Config;
 use SilverStripe\Dev\SapphireTest;
 use SilverStripe\Security\Group;
 use SilverStripe\Security\Member;
+use SilverStripe\Security\Permission;
 use Symbiote\AdvancedWorkflow\Actions\AssignUsersToWorkflowAction;
 use Symbiote\AdvancedWorkflow\Actions\CancelWorkflowAction;
 use Symbiote\AdvancedWorkflow\Actions\NotifyUsersWorkflowAction;
@@ -15,7 +19,11 @@ use Symbiote\AdvancedWorkflow\Actions\SimpleApprovalWorkflowAction;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowAction;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowTransition;
+use Symbiote\AdvancedWorkflow\Enum\WorkflowTransitionDecision;
 use Symbiote\AdvancedWorkflow\Services\WorkflowBuilderService;
+use Symbiote\AdvancedWorkflow\Tests\BuildsWorkflows;
+use Symbiote\AdvancedWorkflow\Tests\Services\WorkflowApprovalServiceTest\ApprovalTestBlock;
+use Symbiote\AdvancedWorkflow\Tests\Services\WorkflowApprovalServiceTest\ApprovalTestPage;
 use Symbiote\AdvancedWorkflow\Tests\Services\WorkflowBuilderServiceTest\CustomNotifyAction;
 
 /**
@@ -23,10 +31,14 @@ use Symbiote\AdvancedWorkflow\Tests\Services\WorkflowBuilderServiceTest\CustomNo
  */
 class WorkflowBuilderServiceTest extends SapphireTest
 {
+    use BuildsWorkflows;
+
     protected $usesDatabase = true;
 
     protected static $extra_dataobjects = [
         CustomNotifyAction::class,
+        ApprovalTestPage::class,
+        ApprovalTestBlock::class,
     ];
 
     private WorkflowBuilderService $service;
@@ -34,543 +46,531 @@ class WorkflowBuilderServiceTest extends SapphireTest
     protected function setUp(): void
     {
         parent::setUp();
-        $this->service = new WorkflowBuilderService();
+        $this->logInWithPermission('ADMIN');
+        Config::modify()->set(Email::class, 'admin_email', 'site@example.com');
+        $this->service = WorkflowBuilderService::create();
     }
 
-    public function testSaveDefinitionCreatesNewDefinition(): void
+    public function testStepsPersistAsRealSubclassesInOrder(): void
     {
-        $result = $this->saveDefinition([
-            'title' => 'Test Workflow',
-            'steps' => [
-                ['id' => 'step-1', 'title' => 'Review', 'type' => 'approval', 'branches' => []],
-                ['id' => 'step-2', 'title' => 'Publish', 'type' => 'publish', 'branches' => []],
-            ],
+        $definition = $this->saveNew([
+            $this->builderStep('a', 'Assign', 'assign', [$this->builderTransition('n')]),
+            $this->builderStep('n', 'Notify', 'notification', [$this->builderTransition('r')]),
+            $this->reviewStep('r', 'Review', 'p', 'c'),
+            $this->builderStep('p', 'Publish', 'publish'),
+            $this->builderStep('c', 'Cancel', 'cancel'),
         ]);
 
-        $this->assertGreaterThan(0, $result['id']);
-
-        $definition = WorkflowDefinition::get()->byID($result['id']);
-        $this->assertSame('Test Workflow', $definition->Title);
-        $this->assertCount(2, $definition->Actions());
+        $this->assertSame([
+            AssignUsersToWorkflowAction::class,
+            NotifyUsersWorkflowAction::class,
+            SimpleApprovalWorkflowAction::class,
+            PublishItemWorkflowAction::class,
+            CancelWorkflowAction::class,
+        ], $definition->Actions()->sort('Sort')->column('ClassName'));
     }
 
-    /**
-     * Each step must persist as its real, executable WorkflowAction subclass —
-     * not a bare base WorkflowAction (which would be a no-op at runtime).
-     */
-    public function testStepsPersistAsRealSubclasses(): void
+    public function testRepeatedSavesKeepStepOrder(): void
     {
-        $result = $this->saveDefinition([
-            'title' => 'Typed',
-            'steps' => [
-                ['id' => 'a', 'title' => 'Assign', 'type' => 'assign', 'branches' => []],
-                ['id' => 'n', 'title' => 'Notify', 'type' => 'notification', 'branches' => []],
-                ['id' => 'r', 'title' => 'Review', 'type' => 'approval', 'branches' => []],
-                ['id' => 'p', 'title' => 'Publish', 'type' => 'publish', 'branches' => []],
-                ['id' => 'c', 'title' => 'Cancel', 'type' => 'cancel', 'branches' => []],
-            ],
-        ]);
+        $definition = $this->createStagedDefinition(['First', 'Second']);
 
-        // column() returns values in Sort order, indexed by position (not by
-        // the Sort value itself), so it's robust to the 1-based Sort numbering.
-        $classes = WorkflowDefinition::get()->byID($result['id'])->Actions()->sort('Sort')->column('ClassName');
+        $this->service->saveSteps($definition, $this->service->loadDefinition((int)$definition->ID)['steps']);
+        $this->service->saveSteps($definition, $this->service->loadDefinition((int)$definition->ID)['steps']);
 
-        $this->assertSame(AssignUsersToWorkflowAction::class, $classes[0]);
-        $this->assertSame(NotifyUsersWorkflowAction::class, $classes[1]);
-        $this->assertSame(SimpleApprovalWorkflowAction::class, $classes[2]);
-        $this->assertSame(PublishItemWorkflowAction::class, $classes[3]);
-        $this->assertSame(CancelWorkflowAction::class, $classes[4]);
+        $this->assertSame(
+            ['First', 'Second', 'Approved', 'Reject changes'],
+            $definition->Actions()->sort('Sort')->column('Title')
+        );
     }
 
-    /**
-     * Regression: WorkflowAction::onBeforeWrite auto-assigns MAX(Sort)+1 when
-     * Sort is falsy (0). Saving must use 1-based Sort so step order is stable
-     * across repeated saves and never collapses to a table-wide max.
-     */
-    public function testSavePreservesStepOrderAcrossRepeatedSaves(): void
+    public function testTransitionsAreSavedWithTheirDecision(): void
     {
-        // Seed unrelated actions so a table-wide MAX(Sort) is large.
-        $other = WorkflowDefinition::create(['Title' => 'Other']);
-        $other->write();
-        $noise = SimpleApprovalWorkflowAction::create(['Title' => 'Noise', 'Sort' => 50]);
-        $noise->WorkflowDefID = $other->ID;
-        $noise->write();
+        $definition = $this->createStagedDefinition(['Review']);
+        $review = $definition->Actions()->find('Title', 'Review');
 
-        $data = [
-            'title' => 'Ordered',
-            'steps' => [
-                ['id' => 'a', 'title' => 'First', 'type' => 'assign', 'branches' => []],
-                ['id' => 'b', 'title' => 'Second', 'type' => 'notification', 'branches' => []],
-                ['id' => 'c', 'title' => 'Third', 'type' => 'approval', 'branches' => []],
-            ],
-        ];
-
-        $first = $this->saveDefinition($data);
-        $definitionId = $first['id'];
-
-        // Re-save what the builder would send back after a reload, twice.
-        for ($i = 0; $i < 2; $i++) {
-            $this->saveDefinition($this->service->loadDefinition($definitionId));
-        }
-
-        $actions = WorkflowDefinition::get()->byID($definitionId)->Actions()->sort('Sort');
-        $this->assertSame(['First', 'Second', 'Third'], $actions->column('Title'));
-        $this->assertGreaterThanOrEqual(1, (int)$actions->min('Sort'), 'Sort must never be 0');
+        $this->assertSame([
+            'Approve' => WorkflowTransitionDecision::Approve->value,
+            'Reject' => WorkflowTransitionDecision::Reject->value,
+        ], array_map('intval', $review->Transitions()->map('Title', 'Decision')->toArray()));
     }
 
-    public function testSaveDefinitionCreatesBranchTransitions(): void
+    public function testSavingKeepsStepsAndTransitionsInPlace(): void
     {
-        $result = $this->saveDefinition([
-            'title' => 'Transition Test',
-            'steps' => [
-                ['id' => 'a', 'title' => 'Start', 'type' => 'notification', 'branches' => []],
-                [
-                    'id' => 'b',
-                    'title' => 'Review',
-                    'type' => 'approval',
-                    'branches' => [
-                        'approve' => ['nextStepId' => 'c'],
-                        'reject' => ['nextStepId' => 'a'],
-                    ],
-                ],
-                ['id' => 'c', 'title' => 'Done', 'type' => 'publish', 'branches' => []],
-            ],
-        ]);
+        $definition = $this->createStagedDefinition(['Review']);
+        $actionIds = $definition->Actions()->sort('ID')->column('ID');
+        $transitionIds = WorkflowTransition::get()->sort('ID')->column('ID');
 
-        $review = WorkflowDefinition::get()->byID($result['id'])->Actions()->sort('Sort')->offsetGet(1);
-        $titles = $review->Transitions()->column('Title');
+        $this->service->saveSteps($definition, $this->service->loadDefinition((int)$definition->ID)['steps']);
 
-        $this->assertCount(2, $review->Transitions());
-        $this->assertContains('Approve', $titles);
-        $this->assertContains('Reject', $titles);
+        $this->assertSame($actionIds, $definition->Actions()->sort('ID')->column('ID'));
+        $this->assertSame($transitionIds, WorkflowTransition::get()->sort('ID')->column('ID'));
     }
 
-    /**
-     * Saving must update actions in place, never delete-and-recreate — so
-     * action identity (ID) is stable across saves.
-     */
-    public function testSaveIsNonDestructiveOfActionIdentity(): void
+    public function testConfigTheBuilderDoesNotSendIsKept(): void
     {
-        $create = $this->saveDefinition([
-            'title' => 'Identity',
-            'steps' => [['id' => 'a', 'title' => 'Review', 'type' => 'approval', 'branches' => []]],
-        ]);
+        $definition = $this->createStoredDefinition([NotifyUsersWorkflowAction::class => 'Notify']);
+        $notify = NotifyUsersWorkflowAction::get()->filter('WorkflowDefID', $definition->ID)->first();
+        $notify->update(['EmailSubject' => 'Original subject', 'EmailTemplate' => 'Original body'])->write();
 
-        $definitionId = $create['id'];
-        $originalId = (int)WorkflowDefinition::get()->byID($definitionId)->Actions()->first()->ID;
-
-        // Reload as the builder would, then save again unchanged.
-        $loaded = $this->service->loadDefinition($definitionId);
-        $this->saveDefinition($loaded);
-
-        $actions = WorkflowDefinition::get()->byID($definitionId)->Actions();
-        $this->assertCount(1, $actions);
-        $this->assertSame($originalId, (int)$actions->first()->ID, 'Action should be updated in place, not recreated');
-    }
-
-    /**
-     * Config the builder does not itself edit (e.g. an email template authored
-     * in the legacy editor) must survive a builder save.
-     */
-    public function testSavePreservesUntouchedActionConfig(): void
-    {
-        $definition = WorkflowDefinition::create(['Title' => 'Preserve']);
-        $definition->write();
-
-        $notify = NotifyUsersWorkflowAction::create();
-        $notify->Title = 'Notify';
-        $notify->EmailSubject = 'Original subject';
-        $notify->EmailTemplate = 'Original body';
-        $notify->Sort = 0;
-        $notify->WorkflowDefID = $definition->ID;
-        $notify->write();
-
-        // Builder saves the step back WITHOUT any email config in its payload.
-        $this->saveDefinition([
-            'id' => $definition->ID,
-            'title' => 'Preserve',
-            'steps' => [['id' => (string)$notify->ID, 'title' => 'Notify', 'type' => 'notification', 'branches' => []]],
-        ]);
+        $steps = $this->service->loadDefinition((int)$definition->ID)['steps'];
+        unset($steps[0]['config']['emailSubject'], $steps[0]['config']['emailTemplate']);
+        $this->service->saveSteps($definition, $steps);
 
         $reloaded = NotifyUsersWorkflowAction::get()->byID($notify->ID);
         $this->assertSame('Original subject', $reloaded->EmailSubject);
         $this->assertSame('Original body', $reloaded->EmailTemplate);
     }
 
-    public function testUnchangedSaveKeepsPlainWorkflowActionClass(): void
+    public function testUnchangedSaveKeepsPlainAndCustomActionClasses(): void
     {
-        $definition = WorkflowDefinition::create(['Title' => 'Plain']);
-        $definition->write();
-        $action = WorkflowAction::create(['Title' => 'Plain step', 'WorkflowDefID' => $definition->ID, 'Sort' => 1]);
-        $action->write();
+        $definition = $this->createStoredDefinition([
+            WorkflowAction::class => 'Plain step',
+            CustomNotifyAction::class => 'Notify team',
+        ]);
+        CustomNotifyAction::get()->first()->update(['Channel' => 'editorial'])->write();
 
-        $this->saveDefinition($this->service->loadDefinition((int)$definition->ID));
+        $this->service->saveSteps($definition, $this->service->loadDefinition((int)$definition->ID)['steps']);
 
-        $this->assertSame(WorkflowAction::class, WorkflowAction::get()->byID($action->ID)->ClassName);
+        $this->assertSame(WorkflowAction::class, WorkflowAction::get()->find('Title', 'Plain step')->ClassName);
+        $custom = WorkflowAction::get()->find('Title', 'Notify team');
+        $this->assertInstanceOf(CustomNotifyAction::class, $custom);
+        $this->assertSame('editorial', $custom->Channel);
     }
 
-    public function testUnchangedSaveKeepsCustomActionClassAndData(): void
+    public function testChangingAStepTypeConvertsItsClassInPlace(): void
     {
-        $definition = WorkflowDefinition::create(['Title' => 'Custom']);
-        $definition->write();
-        $action = CustomNotifyAction::create([
-            'Title' => 'Notify team',
-            'Channel' => 'editorial',
-            'WorkflowDefID' => $definition->ID,
-            'Sort' => 1,
-        ]);
-        $action->write();
+        $definition = $this->createStoredDefinition([CustomNotifyAction::class => 'Notify']);
+        $custom = CustomNotifyAction::get()->first();
 
-        $this->saveDefinition($this->service->loadDefinition((int)$definition->ID));
+        $steps = $this->service->loadDefinition((int)$definition->ID)['steps'];
+        $steps[0]['type'] = 'publish';
+        $this->service->saveSteps($definition, $steps);
 
-        $reloaded = WorkflowAction::get()->byID($action->ID);
-        $this->assertInstanceOf(CustomNotifyAction::class, $reloaded);
-        $this->assertSame('editorial', $reloaded->Channel);
+        $this->assertInstanceOf(PublishItemWorkflowAction::class, WorkflowAction::get()->byID($custom->ID));
     }
 
-    public function testChangingTypeOfCustomActionConvertsIt(): void
+    public function testAssignStepKeepsCmsAssigneesAndDropsOthers(): void
     {
-        $definition = WorkflowDefinition::create(['Title' => 'Custom']);
-        $definition->write();
-        $action = CustomNotifyAction::create(['Title' => 'Notify', 'WorkflowDefID' => $definition->ID, 'Sort' => 1]);
-        $action->write();
+        $editors = $this->createGroupWithPermission('Editors', 'CMS_ACCESS_CMSMain');
+        $editor = $this->createMemberInGroup('editor@example.com', $editors);
+        $visitors = Group::create(['Title' => 'Visitors']);
+        $visitors->write();
+        $visitor = $this->createMemberInGroup('visitor@example.com', $visitors);
 
-        $this->saveDefinition([
-            'id' => $definition->ID,
-            'title' => 'Custom',
-            'steps' => [['id' => (string)$action->ID, 'title' => 'Notify', 'type' => 'publish', 'branches' => []]],
+        $definition = $this->saveNew([
+            $this->builderStep('a', 'Assign', 'assign', [$this->builderTransition('new-review-0')], [
+                'userIds' => [$editor->ID, $visitor->ID],
+                'groupIds' => [$editors->ID, $visitors->ID],
+            ]),
+            ...$this->stagedSteps(['Review']),
         ]);
 
-        $this->assertInstanceOf(PublishItemWorkflowAction::class, WorkflowAction::get()->byID($action->ID));
+        $assign = AssignUsersToWorkflowAction::get()->filter('WorkflowDefID', $definition->ID)->first();
+        $this->assertSame([(int)$editor->ID], array_map('intval', $assign->Users()->column('ID')));
+        $this->assertSame([(int)$editors->ID], array_map('intval', $assign->Groups()->column('ID')));
     }
 
-    /**
-     * Changing a step's type converts the underlying record's class in place,
-     * keeping the same ID.
-     */
-    public function testChangingStepTypeConvertsActionClass(): void
+    public function testExistingNonCmsAssigneesSurviveASave(): void
     {
-        $create = $this->saveDefinition([
-            'title' => 'Convert',
-            'steps' => [['id' => 'a', 'title' => 'Step', 'type' => 'approval', 'branches' => []]],
-        ]);
+        $visitors = Group::create(['Title' => 'Visitors']);
+        $visitors->write();
+        $definition = $this->createStoredDefinition([AssignUsersToWorkflowAction::class => 'Assign']);
+        $assign = AssignUsersToWorkflowAction::get()->first();
+        $assign->Groups()->add($visitors);
 
-        $definitionId = $create['id'];
-        $actionId = (int)WorkflowDefinition::get()->byID($definitionId)->Actions()->first()->ID;
+        $this->service->saveSteps($definition, $this->service->loadDefinition((int)$definition->ID)['steps']);
 
-        $this->saveDefinition([
-            'id' => $definitionId,
-            'title' => 'Convert',
-            'steps' => [['id' => (string)$actionId, 'title' => 'Step', 'type' => 'publish', 'branches' => []]],
-        ]);
-
-        $action = WorkflowAction::get()->byID($actionId);
-        $this->assertInstanceOf(PublishItemWorkflowAction::class, $action);
-        $this->assertSame($actionId, (int)$action->ID);
+        $this->assertSame([(int)$visitors->ID], array_map('intval', $assign->Groups()->column('ID')));
     }
 
-    public function testAssignStepPersistsGroupsAndUsers(): void
+    public function testNotificationConfigRoundTrips(): void
     {
-        $group = Group::create(['Title' => 'Reviewers']);
-        $group->write();
-        $member = Member::create(['Email' => 'reviewer@example.com']);
+        $definition = $this->saveNew([
+            $this->builderStep('n', 'Notify', 'notification', [$this->builderTransition('new-review-0')], [
+                'emailSubject' => 'Please review',
+                'emailFrom' => 'editor@example.com',
+                'emailTemplate' => 'Hello',
+            ]),
+            ...$this->stagedSteps(['Review']),
+        ]);
+
+        $config = $this->service->loadDefinition((int)$definition->ID)['steps'][0]['config'];
+
+        $this->assertSame('Please review', $config['emailSubject']);
+        $this->assertSame('editor@example.com', $config['emailFrom']);
+        $this->assertSame('Hello', $config['emailTemplate']);
+    }
+
+    public function testTransitionRestrictionsAreKeptWhenMatchedById(): void
+    {
+        $definition = $this->createStagedDefinition(['Review']);
+        $approve = WorkflowTransition::get()->find('Title', 'Approve');
+        $member = Member::create(['Email' => 'restricted@example.com']);
         $member->write();
+        $approve->Users()->add($member);
 
-        $create = $this->saveDefinition([
-            'title' => 'Assign',
-            'steps' => [[
-                'id' => 'a',
-                'title' => 'Assign',
-                'type' => 'assign',
-                'branches' => [],
-                'config' => [
-                    'groupIds' => [$group->ID],
-                    'userIds' => [$member->ID],
-                    'assignInitiator' => true,
-                ],
-            ]],
-        ]);
+        $steps = $this->service->loadDefinition((int)$definition->ID)['steps'];
+        unset($steps[0]['transitions'][0]['userIds']);
+        $this->service->saveSteps($definition, $steps);
 
-        /** @var AssignUsersToWorkflowAction $action */
-        $action = WorkflowDefinition::get()->byID($create['id'])->Actions()->first();
-        $this->assertTrue($action->Groups()->filter('ID', $group->ID)->exists(), 'group assigned');
-        $this->assertTrue($action->Users()->filter('ID', $member->ID)->exists(), 'user assigned');
-        $this->assertTrue((bool)$action->AssignInitiator);
-
-        // And it round-trips through load (IDs are ints in the contract).
-        $loaded = $this->service->loadDefinition($create['id']);
-        $this->assertContains((int)$group->ID, $loaded['steps'][0]['config']['groupIds']);
+        $this->assertSame([(int)$member->ID], array_map('intval', $approve->Users()->column('ID')));
     }
 
-    public function testNotificationConfigPersistsAndRoundTrips(): void
+    public function testTransitionsSharingATitleAreSavedSeparately(): void
     {
-        $create = $this->saveDefinition([
-            'title' => 'Notify config',
-            'steps' => [[
-                'id' => 'n',
-                'title' => 'Notify',
-                'type' => 'notification',
-                'branches' => [],
-                'config' => [
-                    'emailSubject' => 'Please review $Title',
-                    'emailFrom' => 'cms@example.com',
-                    'emailTemplate' => 'Hello',
-                ],
-            ]],
-        ]);
+        $steps = $this->stagedSteps(['Review']);
+        $steps[0]['transitions'][0]['title'] = 'Decide';
+        $steps[0]['transitions'][1]['title'] = 'Decide';
 
-        /** @var NotifyUsersWorkflowAction $action */
-        $action = WorkflowDefinition::get()->byID($create['id'])->Actions()->first();
-        $this->assertSame('Please review $Title', $action->EmailSubject);
-        $this->assertSame('cms@example.com', $action->EmailFrom);
+        $definition = $this->saveNew($steps);
+        $review = $definition->Actions()->find('Title', 'Review');
 
-        $loaded = $this->service->loadDefinition($create['id']);
-        $this->assertSame('Please review $Title', $loaded['steps'][0]['config']['emailSubject']);
-    }
-
-    /**
-     * An existing transition's config (Type, restrictions) is preserved across a
-     * branches-based save because transitions are matched by title, not recreated.
-     */
-    public function testExistingTransitionConfigPreservedByTitleMatch(): void
-    {
-        $definition = WorkflowDefinition::create(['Title' => 'Trans preserve']);
-        $definition->write();
-
-        $review = SimpleApprovalWorkflowAction::create(['Title' => 'Review', 'Sort' => 0]);
-        $review->WorkflowDefID = $definition->ID;
-        $review->write();
-
-        $publish = PublishItemWorkflowAction::create(['Title' => 'Publish', 'Sort' => 1]);
-        $publish->WorkflowDefID = $definition->ID;
-        $publish->write();
-
-        $transition = WorkflowTransition::create(['Title' => 'Approve', 'Type' => 'Passive']);
-        $transition->ActionID = $review->ID;
-        $transition->NextActionID = $publish->ID;
-        $transition->write();
-        $transitionId = (int)$transition->ID;
-
-        $this->saveDefinition([
-            'id' => $definition->ID,
-            'title' => 'Trans preserve',
-            'steps' => [
-                [
-                    'id' => (string)$review->ID,
-                    'title' => 'Review',
-                    'type' => 'approval',
-                    'branches' => ['approve' => ['nextStepId' => (string)$publish->ID]],
-                ],
-                ['id' => (string)$publish->ID, 'title' => 'Publish', 'type' => 'publish', 'branches' => []],
-            ],
-        ]);
-
-        $reloaded = WorkflowTransition::get()->byID($transitionId);
-        $this->assertNotNull($reloaded, 'Transition should be reused, not deleted and recreated');
-        $this->assertSame('Passive', $reloaded->Type, 'Transition Type must be preserved');
+        $this->assertSame(2, $review->Transitions()->filter('Title', 'Decide')->count());
+        $this->assertCount(2, array_unique($review->Transitions()->column('NextActionID')));
     }
 
     public function testRemovedStepAndItsTransitionsAreDeleted(): void
     {
-        $create = $this->saveDefinition([
-            'title' => 'Removal',
-            'steps' => [
-                [
-                    'id' => 'a',
-                    'title' => 'Review',
-                    'type' => 'approval',
-                    'branches' => ['approve' => ['nextStepId' => 'b']],
-                ],
-                ['id' => 'b', 'title' => 'Publish', 'type' => 'publish', 'branches' => []],
-            ],
+        $definition = $this->createStagedDefinition(['First', 'Second']);
+        $loaded = $this->service->loadDefinition((int)$definition->ID)['steps'];
+        $first = $loaded[0];
+        $first['transitions'][0]['nextStepId'] = $loaded[2]['id'];
+
+        $this->service->saveSteps($definition, [$first, $loaded[2], $loaded[3]]);
+
+        $this->assertSame(
+            ['First', 'Approved', 'Reject changes'],
+            $definition->Actions()->sort('Sort')->column('Title')
+        );
+        $this->assertSame(2, WorkflowTransition::get()->count());
+    }
+
+    public function testInvalidStepsAreRefusedWithoutChangingAnything(): void
+    {
+        $definition = $this->createStagedDefinition(['Review']);
+        $before = $definition->Actions()->column('ID');
+        $invalid = [
+            'unknown target' => fn (array $steps): array => $this->withTransition($steps, 'nextStepId', 'missing'),
+            'unknown decision' => fn (array $steps): array => $this->withTransition($steps, 'decision', 'maybe'),
+            'unknown transition type' => fn (array $steps): array => $this->withTransition(
+                $steps,
+                'transitionType',
+                'Sideways'
+            ),
+            'unknown step type' => fn (array $steps): array => array_replace(
+                $steps,
+                [0 => ['type' => 'teleport'] + $steps[0]]
+            ),
+            'duplicate step id' => fn (array $steps): array => [...$steps, $steps[0]],
+        ];
+
+        foreach ($invalid as $case => $break) {
+            $steps = $break($this->service->loadDefinition((int)$definition->ID)['steps']);
+
+            $this->assertNotEmpty($this->service->validateSteps($definition, $steps), $case);
+
+            try {
+                $this->service->saveSteps($definition, $steps);
+                $this->fail('Saving should have been refused: ' . $case);
+            } catch (LogicException) {
+                $this->assertSame($before, $definition->Actions()->column('ID'), $case);
+            }
+        }
+    }
+
+    public function testWorkflowThatEndsAtItsFirstStepIsRefused(): void
+    {
+        $definition = WorkflowDefinition::create(['Title' => 'Ends at once']);
+        $definition->write();
+        $steps = $this->stagedSteps(['Review']);
+
+        $errors = $this->service->validateSteps($definition, [$steps[1], $steps[0], $steps[2]]);
+
+        $this->assertContains('The workflow\'s first step ends it, so nobody would review the content.', $errors);
+    }
+
+    public function testWorkflowWithoutAReviewIsRefused(): void
+    {
+        $definition = WorkflowDefinition::create(['Title' => 'No review']);
+        $definition->write();
+
+        $errors = $this->service->validateSteps($definition, [
+            $this->builderStep('n', 'Notify', 'notification', [$this->builderTransition('e')]),
+            $this->builderStep('e', 'Approved', 'end'),
         ]);
 
-        $definitionId = $create['id'];
-        $transitionCountBefore = WorkflowTransition::get()->count();
-        $this->assertGreaterThan(0, $transitionCountBefore);
-
-        $loaded = $this->service->loadDefinition($definitionId);
-        // Keep only the first step.
-        $loaded['steps'] = [array_merge($loaded['steps'][0], ['branches' => [], 'transitions' => []])];
-        $this->saveDefinition($loaded);
-
-        $this->assertCount(1, WorkflowDefinition::get()->byID($definitionId)->Actions());
-        $this->assertSame(0, WorkflowTransition::get()->count(), 'Orphaned transitions must be deleted');
+        $this->assertContains('The workflow needs at least one review stage.', $errors);
     }
 
-    public function testSaveDefinitionWithNoSteps(): void
+    public function testRejectionThatLeadsBackIntoTheApprovalPathIsRefused(): void
     {
-        $result = $this->saveDefinition(['title' => 'Empty', 'steps' => []]);
+        $definition = WorkflowDefinition::create(['Title' => 'Send back']);
+        $definition->write();
 
-        $this->assertCount(0, WorkflowDefinition::get()->byID($result['id'])->Actions());
-    }
-
-    public function testSaveDefinitionIgnoresInvalidBranchTarget(): void
-    {
-        $result = $this->saveDefinition([
-            'title' => 'Bad Branch',
-            'steps' => [[
-                'id' => 'a',
-                'title' => 'Step',
-                'type' => 'approval',
-                'branches' => ['approve' => ['nextStepId' => 'nonexistent']],
-            ]],
+        $errors = $this->service->validateSteps($definition, [
+            $this->builderStep('a', 'Assign editors', 'assign', [$this->builderTransition('r')]),
+            $this->reviewStep('r', 'Editor review', 'e', 'a'),
+            $this->builderStep('e', 'Approved', 'end'),
         ]);
 
-        $action = WorkflowDefinition::get()->byID($result['id'])->Actions()->first();
-        $this->assertCount(0, $action->Transitions());
+        $this->assertContains('Rejecting leads back into the approval path at "Assign editors".', $errors);
     }
 
-    public function testLoadDefinitionReturnsNull(): void
+    public function testDefinitionTheBuilderCannotModelIsReadOnly(): void
     {
-        $this->assertNull($this->service->loadDefinition(99999));
+        $definition = $this->createStagedDefinition(['Review']);
+        $review = $definition->Actions()->find('Title', 'Review');
+        $notify = $this->createAction(NotifyUsersWorkflowAction::class, 'Escalate', $definition, 9);
+        $this->createTransition('Escalate', $review, $notify);
+
+        $loaded = $this->service->loadDefinition((int)$definition->ID);
+
+        $this->assertFalse($loaded['editable']);
+        $this->assertContains('"Review" needs exactly one Approve and one Reject transition.', $loaded['problems']);
+        $this->assertSame(
+            ['This workflow has steps the visual builder can\'t show, so it can only be changed on the Main tab.'],
+            $this->service->validateSteps($definition, $loaded['steps'])
+        );
     }
 
-    public function testLoadDefinitionReturnsTypedSteps(): void
+    public function testStockTemplateShapeIsEditable(): void
     {
-        $create = $this->saveDefinition([
-            'title' => 'Loadable',
-            'steps' => [
-                [
-                    'id' => 'a',
-                    'title' => 'Review',
-                    'type' => 'approval',
-                    'branches' => ['approve' => ['nextStepId' => 'b']],
-                ],
-                ['id' => 'b', 'title' => 'Publish', 'type' => 'publish', 'branches' => []],
-            ],
-        ]);
+        $definition = WorkflowDefinition::create(['Title' => 'Template shape']);
+        $definition->write();
+        $actions = [];
+        $classes = [
+            'Apply' => AssignUsersToWorkflowAction::class,
+            'Notify' => NotifyUsersWorkflowAction::class,
+            'Approval' => SimpleApprovalWorkflowAction::class,
+            'Publish' => PublishItemWorkflowAction::class,
+            'Reject changes' => CancelWorkflowAction::class,
+            'Notify author' => NotifyUsersWorkflowAction::class,
+        ];
 
-        $loaded = $this->service->loadDefinition($create['id']);
+        foreach ($classes as $title => $class) {
+            $actions[$title] = $this->createAction($class, $title, $definition, count($actions) + 1);
+        }
 
-        $this->assertSame('Loadable', $loaded['title']);
-        $this->assertCount(2, $loaded['steps']);
-        $this->assertSame('approval', $loaded['steps'][0]['type']);
-        $this->assertSame('publish', $loaded['steps'][1]['type']);
-        $this->assertArrayHasKey('approve', $loaded['steps'][0]['branches']);
+        foreach ([['Apply', 'Notify'], ['Notify', 'Approval'], ['Approval', 'Publish'], ['Approval', 'Reject changes'],
+            ['Reject changes', 'Notify author']] as [$from, $to]
+        ) {
+            WorkflowTransition::create([
+                'Title' => $to === 'Reject changes' ? 'Reject' : 'Next',
+                'ActionID' => $actions[$from]->ID,
+                'NextActionID' => $actions[$to]->ID,
+            ])->write();
+        }
+
+        $loaded = $this->service->loadDefinition((int)$definition->ID);
+
+        $this->assertTrue($loaded['editable'], implode(' ', $loaded['problems']));
+        $this->assertSame(['approve', 'reject'], array_column($loaded['steps'][2]['transitions'], 'decision'));
     }
 
-    public function testEndStepPersistsAsPlainWorkflowActionAndRoundTrips(): void
+    public function testUsersWithoutDeletePermissionCannotRemoveSteps(): void
     {
-        $result = $this->saveDefinition([
-            'title' => 'Ends',
-            'steps' => [
-                [
-                    'id' => 'r',
-                    'title' => 'Review',
-                    'type' => 'approval',
-                    'transitions' => [
-                        ['title' => 'Approve', 'nextStepId' => 'e'],
-                        ['title' => 'Reject', 'nextStepId' => 'c'],
-                    ],
-                ],
-                ['id' => 'e', 'title' => 'Approved', 'type' => 'end', 'transitions' => []],
-                ['id' => 'c', 'title' => 'Reject changes', 'type' => 'cancel', 'transitions' => []],
-            ],
-        ]);
+        $definition = $this->createStagedDefinition(['First', 'Second']);
+        $loaded = $this->service->loadDefinition((int)$definition->ID)['steps'];
+        $first = $loaded[0];
+        $first['transitions'][0]['nextStepId'] = $loaded[2]['id'];
 
-        $actions = WorkflowDefinition::get()->byID($result['id'])->Actions()->sort('Sort');
-        $this->assertSame(WorkflowAction::class, $actions->find('Title', 'Approved')->ClassName);
-        $this->assertCount(2, $actions->find('Title', 'Review')->Transitions());
+        $this->logInWithPermission('CREATE_WORKFLOW');
 
-        $loaded = $this->service->loadDefinition($result['id']);
-        $this->assertSame('end', $loaded['steps'][1]['type']);
+        $this->assertContains(
+            'You don\'t have permission to remove "Second".',
+            $this->service->validateSteps($definition, [$first, $loaded[2], $loaded[3]])
+        );
     }
 
-    public function testRevisionIsEmptyForDefinitionWithoutSteps(): void
+    public function testUsersWithoutCreatePermissionCannotAddSteps(): void
+    {
+        $definition = $this->createStagedDefinition(['Review']);
+        $steps = $this->service->loadDefinition((int)$definition->ID)['steps'];
+        $assign = $this->builderStep('new-assign', 'Assign', 'assign', [$this->builderTransition($steps[0]['id'])]);
+        array_unshift($steps, $assign);
+
+        $this->logInWithPermission('CMS_ACCESS_AdvancedWorkflowAdmin');
+
+        $this->assertContains(
+            'You don\'t have permission to add steps to this workflow.',
+            $this->service->validateSteps($definition, $steps)
+        );
+    }
+
+    public function testNotifyStepNeedsASenderWhenTheSiteHasNone(): void
+    {
+        Config::modify()->set(Email::class, 'admin_email', '');
+        $definition = WorkflowDefinition::create(['Title' => 'No sender']);
+        $definition->write();
+        $steps = [
+            $this->builderStep('n', 'Notify reviewers', 'notification', [$this->builderTransition('new-review-0')]),
+            ...$this->stagedSteps(['Review']),
+        ];
+
+        $this->assertContains(
+            'Enter a From address for "Notify reviewers". The site has no default address to send its emails from.',
+            $this->service->validateSteps($definition, $steps)
+        );
+
+        $steps[0]['config']['emailFrom'] = 'reviews@example.com';
+        $this->assertSame([], $this->service->validateSteps($definition, $steps));
+        $this->assertTrue($this->service->getBuilderMeta()['requiresSender']);
+    }
+
+    public function testLoadDefinitionCountsWorkflowsWaitingAtEachStep(): void
+    {
+        $definition = $this->createStagedDefinition(['Review']);
+        $page = ApprovalTestPage::create(['Title' => 'Waiting', 'WorkflowDefinitionID' => $definition->ID]);
+        $page->write();
+        $this->startWorkflow($page, $definition);
+
+        $counts = array_column($this->service->loadDefinition((int)$definition->ID)['steps'], 'runningCount', 'title');
+
+        $this->assertSame(['Review' => 1, 'Approved' => 0, 'Reject changes' => 0], $counts);
+    }
+
+    public function testLoadDefinitionReturnsNullForAMissingDefinition(): void
+    {
+        $this->assertNull($this->service->loadDefinition(999999));
+    }
+
+    public function testNewDefinitionWithoutStepsIsEditable(): void
     {
         $definition = WorkflowDefinition::create(['Title' => 'Empty']);
         $definition->write();
 
-        $this->assertSame('', $this->service->getRevision($definition));
-        $this->assertTrue($this->service->isCurrentRevision($definition, ''));
+        $loaded = $this->service->loadDefinition((int)$definition->ID);
+
+        $this->assertTrue($loaded['editable']);
+        $this->assertSame([], $loaded['steps']);
+        $this->assertSame('', $loaded['revision']);
     }
 
     public function testRevisionIsStableUntilStepsChangeElsewhere(): void
     {
-        $result = $this->saveDefinition([
-            'title' => 'Revisioned',
-            'steps' => [['id' => 'r', 'title' => 'Review', 'type' => 'approval', 'transitions' => []]],
-        ]);
-        $definition = WorkflowDefinition::get()->byID($result['id']);
-        $revision = $this->service->loadDefinition($result['id'])['revision'];
+        $definition = $this->createStagedDefinition(['Review']);
+        $revision = $this->service->getRevision($definition);
 
-        $this->assertNotSame('', $revision);
         $this->assertTrue($this->service->isCurrentRevision($definition, $revision));
 
-        $notify = NotifyUsersWorkflowAction::create(['Title' => 'Notify author', 'Sort' => 2]);
-        $notify->WorkflowDefID = $definition->ID;
-        $notify->write();
+        $review = $definition->Actions()->find('Title', 'Review');
+        $review->Title = 'Renamed on the Main tab';
+        $review->write();
 
         $this->assertFalse($this->service->isCurrentRevision($definition, $revision));
     }
 
-    public function testRevisionChangesWhenTransitionIsAddedElsewhere(): void
+    public function testRevisionChangesWhenADecisionChangesElsewhere(): void
     {
-        $result = $this->saveDefinition([
-            'title' => 'Revisioned',
-            'steps' => [
-                ['id' => 'r', 'title' => 'Review', 'type' => 'approval', 'transitions' => []],
-                ['id' => 'n', 'title' => 'Notify', 'type' => 'notification', 'transitions' => []],
-            ],
-        ]);
-        $definition = WorkflowDefinition::get()->byID($result['id']);
+        $definition = $this->createStagedDefinition(['Review']);
         $revision = $this->service->getRevision($definition);
-        $actions = $definition->Actions()->sort('Sort');
 
-        WorkflowTransition::create([
-            'Title' => 'Approve',
-            'ActionID' => $actions->first()->ID,
-            'NextActionID' => $actions->last()->ID,
-        ])->write();
+        $approve = WorkflowTransition::get()->find('Title', 'Approve');
+        $approve->Decision = WorkflowTransitionDecision::Neither->value;
+        $approve->write();
 
         $this->assertFalse($this->service->isCurrentRevision($definition, $revision));
     }
 
     public function testRevisionChangesWhenAssigneesChangeElsewhere(): void
     {
-        $result = $this->saveDefinition([
-            'title' => 'Assigned',
-            'steps' => [['id' => 'a', 'title' => 'Assign', 'type' => 'assign', 'transitions' => []]],
-        ]);
-        $definition = WorkflowDefinition::get()->byID($result['id']);
+        $definition = $this->createStoredDefinition([AssignUsersToWorkflowAction::class => 'Assign']);
         $revision = $this->service->getRevision($definition);
         $group = Group::create(['Title' => 'Reviewers']);
         $group->write();
 
-        $definition->Actions()->first()->Groups()->add($group);
+        AssignUsersToWorkflowAction::get()->first()->Groups()->add($group);
 
         $this->assertFalse($this->service->isCurrentRevision($definition, $revision));
-    }
-
-    public function testRevisionMismatchesTamperedValue(): void
-    {
-        $result = $this->saveDefinition([
-            'title' => 'Revisioned',
-            'steps' => [['id' => 'r', 'title' => 'Review', 'type' => 'approval', 'transitions' => []]],
-        ]);
-
-        $this->assertFalse($this->service->isCurrentRevision(WorkflowDefinition::get()->byID($result['id']), 'nope'));
+        $this->assertFalse($this->service->isCurrentRevision($definition, 'tampered'));
     }
 
     /**
-     * Save builder steps the way the definition's edit form does, creating
-     * the definition first when the payload names none.
-     *
-     * @param array<string, mixed> $data
-     * @return array{id: int}
+     * @param array<int, array<string, mixed>> $steps
      */
-    private function saveDefinition(array $data): array
+    private function saveNew(array $steps): WorkflowDefinition
     {
-        $definition = WorkflowDefinition::get()->byID((int)($data['id'] ?? 0));
+        $definition = WorkflowDefinition::create(['Title' => 'Built']);
+        $definition->write();
+        $this->service->saveSteps($definition, $steps);
 
-        if (!$definition instanceof WorkflowDefinition) {
-            $definition = WorkflowDefinition::create(['Title' => $data['title'] ?? 'Untitled']);
-            $definition->write();
+        return $definition;
+    }
+
+    /**
+     * A definition built on the Main tab: the given single-transition steps,
+     * then a review that approves to an end step or rejects to a cancel step.
+     *
+     * @param array<class-string<WorkflowAction>, string> $leadingSteps Class => title.
+     */
+    private function createStoredDefinition(array $leadingSteps): WorkflowDefinition
+    {
+        $definition = WorkflowDefinition::create(['Title' => 'Stored']);
+        $definition->write();
+        $actions = [];
+
+        foreach ($leadingSteps + [SimpleApprovalWorkflowAction::class => 'Review'] as $class => $title) {
+            $actions[] = $this->createAction($class, $title, $definition, count($actions) + 1);
         }
 
-        $this->service->saveSteps($definition, $data['steps'] ?? []);
+        $end = $this->createAction(WorkflowAction::class, 'Approved', $definition, 90);
+        $cancel = $this->createAction(CancelWorkflowAction::class, 'Rejected', $definition, 91);
 
-        return ['id' => (int)$definition->ID];
+        foreach ($actions as $index => $action) {
+            $this->createTransition('Next', $action, $actions[$index + 1] ?? $end);
+        }
+
+        $this->createTransition('Reject', end($actions), $cancel);
+
+        return $definition;
+    }
+
+    /**
+     * @param class-string<WorkflowAction> $class
+     */
+    private function createAction(
+        string $class,
+        string $title,
+        WorkflowDefinition $definition,
+        int $sort
+    ): WorkflowAction {
+        $action = $class::create(['Title' => $title, 'WorkflowDefID' => $definition->ID, 'Sort' => $sort]);
+        $action->write();
+
+        return $action;
+    }
+
+    private function createTransition(string $title, WorkflowAction $from, WorkflowAction $to): void
+    {
+        WorkflowTransition::create(['Title' => $title, 'ActionID' => $from->ID, 'NextActionID' => $to->ID])->write();
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $steps
+     * @return array<int, array<string, mixed>>
+     */
+    private function withTransition(array $steps, string $key, string $value): array
+    {
+        $steps[0]['transitions'][0][$key] = $value;
+
+        return $steps;
+    }
+
+    private function createGroupWithPermission(string $title, string $code): Group
+    {
+        $group = Group::create(['Title' => $title]);
+        $group->write();
+        Permission::grant($group->ID, $code);
+
+        return $group;
+    }
+
+    private function createMemberInGroup(string $email, Group $group): Member
+    {
+        $member = Member::create(['Email' => $email, 'FirstName' => strtok($email, '@')]);
+        $member->write();
+        $group->Members()->add($member);
+
+        return $member;
     }
 }

@@ -8,10 +8,13 @@ use SilverStripe\Admin\AdminController;
 use SilverStripe\Control\Director;
 use SilverStripe\Control\HTTPRequest;
 use SilverStripe\Control\HTTPResponse;
+use SilverStripe\Core\ClassInfo;
 use SilverStripe\Core\Injector\Injector;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\Versioned\Versioned;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
+use Symbiote\AdvancedWorkflow\Extensions\WorkflowApplicable;
+use Symbiote\AdvancedWorkflow\Services\WorkflowAssigneeService;
 use Symbiote\AdvancedWorkflow\Services\WorkflowBuilderService;
 use Symbiote\AdvancedWorkflow\Services\WorkflowStatusService;
 
@@ -59,9 +62,9 @@ class WorkflowBuilderController extends AdminController
             return $this->forbidden();
         }
 
-        $service = Injector::inst()->get(WorkflowStatusService::class);
-
-        return $this->jsonResponse($service->getAssignmentMeta());
+        return $this->jsonResponse(
+            Injector::inst()->get(WorkflowBuilderService::class)->getBuilderMeta()
+        );
     }
 
     public function searchUsers(HTTPRequest $request): HTTPResponse
@@ -71,9 +74,8 @@ class WorkflowBuilderController extends AdminController
         }
 
         $term = (string)$request->getVar('term');
-        $service = Injector::inst()->get(WorkflowStatusService::class);
 
-        return $this->jsonResponse($service->searchUsers($term));
+        return $this->jsonResponse(Injector::inst()->get(WorkflowAssigneeService::class)->searchMembers($term));
     }
 
     public function workflowData(HTTPRequest $request): HTTPResponse
@@ -82,17 +84,17 @@ class WorkflowBuilderController extends AdminController
         $className = (string)$request->getVar('ClassName');
 
         if ($recordId <= 0 || $className === '') {
-            return $this->jsonResponse(['error' => 'Missing ID or ClassName'], 400);
+            return $this->error(_t(__CLASS__ . '.MISSING_RECORD', 'Missing ID or ClassName'), 400);
         }
 
         if (!$this->isTargetClass($className)) {
-            return $this->jsonResponse(['error' => 'Unknown ClassName'], 400);
+            return $this->error(_t(__CLASS__ . '.UNKNOWN_CLASS', 'Unknown ClassName'), 400);
         }
 
         $record = $this->findTargetRecord($className, $recordId);
 
         if (!$record instanceof DataObject) {
-            return $this->jsonResponse(['error' => 'Record not found'], 404);
+            return $this->error(_t(__CLASS__ . '.RECORD_NOT_FOUND', 'Record not found'), 404);
         }
 
         if (!$record->canView()) {
@@ -113,14 +115,14 @@ class WorkflowBuilderController extends AdminController
         $definitionId = (int)$request->getVar('ID');
 
         if ($definitionId <= 0) {
-            return $this->jsonResponse(['error' => 'Missing definition ID'], 400);
+            return $this->error(_t(__CLASS__ . '.MISSING_DEFINITION', 'Missing definition ID'), 400);
         }
 
         $service = Injector::inst()->get(WorkflowBuilderService::class);
         $data = $service->loadDefinition($definitionId);
 
         if ($data === null) {
-            return $this->jsonResponse(['error' => 'Definition not found'], 404);
+            return $this->error(_t(__CLASS__ . '.DEFINITION_NOT_FOUND', 'Definition not found'), 404);
         }
 
         return $this->jsonResponse($data);
@@ -136,17 +138,25 @@ class WorkflowBuilderController extends AdminController
 
     private function forbidden(): HTTPResponse
     {
-        return $this->jsonResponse(['error' => 'You do not have permission to perform this action.'], 403);
+        return $this->error(
+            _t(__CLASS__ . '.FORBIDDEN', 'You do not have permission to perform this action.'),
+            403
+        );
+    }
+
+    private function error(string $message, int $status): HTTPResponse
+    {
+        return $this->jsonResponse(['error' => $message], $status);
     }
 
     /**
-     * A ClassName supplied by the client is untrusted — reject anything that is
-     * not a real DataObject subclass before it reaches the ORM, which fatals on
-     * unknown class strings.
+     * A ClassName supplied by the client is untrusted, so only classes that
+     * can have a workflow are accepted. Checking the manifest (rather than
+     * calling is_subclass_of()) never runs the autoloader for an arbitrary name.
      */
     private function isTargetClass(string $className): bool
     {
-        return is_subclass_of($className, DataObject::class, true);
+        return isset(ClassInfo::classesWithExtension(WorkflowApplicable::class)[strtolower($className)]);
     }
 
     /**
@@ -164,7 +174,7 @@ class WorkflowBuilderController extends AdminController
 
     private function jsonResponse(mixed $data, int $status = 200): HTTPResponse
     {
-        return HTTPResponse::create((string)json_encode($data), $status)
+        return HTTPResponse::create(json_encode($data, JSON_THROW_ON_ERROR), $status)
             ->addHeader('Content-Type', 'application/json');
     }
 }

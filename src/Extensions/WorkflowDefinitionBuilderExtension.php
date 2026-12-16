@@ -50,8 +50,10 @@ class WorkflowDefinitionBuilderExtension extends Extension
     }
 
     /**
-     * Refuse builder changes that cannot be read, or that were made against
-     * steps which have since been changed elsewhere, rather than overwrite them.
+     * Refuse builder changes that cannot be read, that were made against steps
+     * which have since been changed elsewhere, or that the builder service
+     * won't save. Failing here fails the whole save, so nothing on the form is
+     * written, including the definition's own fields.
      */
     public function updateValidate(ValidationResult $result): void
     {
@@ -66,15 +68,22 @@ class WorkflowDefinitionBuilderExtension extends Extension
             return;
         }
 
-        if ($state === null || $this->isCurrentRevision($state['revision'])) {
+        if ($state === null) {
             return;
         }
 
-        $result->addError(_t(
-            __CLASS__ . '.STALE_STEPS',
-            'The workflow\'s steps were changed elsewhere after the visual builder loaded them, '
-                . 'so the builder\'s changes were not saved. Reload the page to see the current steps.'
-        ));
+        if (!$this->isCurrentRevision($state['revision'])) {
+            $result->addError(_t(
+                __CLASS__ . '.STALE_STEPS',
+                'The workflow\'s steps were changed elsewhere after the visual builder loaded them, '
+                    . 'so the builder\'s changes were not saved. Reload the page to see the current steps.'
+            ));
+            return;
+        }
+
+        foreach ($this->getBuilderService()->validateSteps($this->getOwner(), $state['steps']) as $error) {
+            $result->addError($error);
+        }
     }
 
     /**
@@ -117,7 +126,7 @@ class WorkflowDefinitionBuilderExtension extends Extension
      * The builder state posted with the form, or null when the builder was
      * not changed.
      *
-     * @return array{revision: string, steps: array<int, array<string, mixed>>}|null
+     * @return array{revision: string, steps: array<int, mixed>}|null
      * @throws UnexpectedValueException When the state is not valid builder JSON.
      */
     private function getBuilderState(): ?array
@@ -140,7 +149,7 @@ class WorkflowDefinitionBuilderExtension extends Extension
 
         return [
             'revision' => (string)($state['revision'] ?? ''),
-            'steps' => array_values(array_filter($state['steps'], 'is_array')),
+            'steps' => array_values($state['steps']),
         ];
     }
 

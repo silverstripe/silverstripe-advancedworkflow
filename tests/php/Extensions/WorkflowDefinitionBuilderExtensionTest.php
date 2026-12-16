@@ -11,10 +11,19 @@ use Symbiote\AdvancedWorkflow\Actions\NotifyUsersWorkflowAction;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
 use Symbiote\AdvancedWorkflow\Extensions\WorkflowDefinitionBuilderExtension;
 use Symbiote\AdvancedWorkflow\Services\WorkflowBuilderService;
+use Symbiote\AdvancedWorkflow\Tests\BuildsWorkflows;
 
 class WorkflowDefinitionBuilderExtensionTest extends SapphireTest
 {
+    use BuildsWorkflows;
+
     protected $usesDatabase = true;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->logInWithPermission('ADMIN');
+    }
 
     public function testBuilderIsOfferedForUnsavedDefinitions(): void
     {
@@ -34,18 +43,19 @@ class WorkflowDefinitionBuilderExtensionTest extends SapphireTest
         $definition->Title = 'Renamed';
         $definition->write();
 
-        $this->assertSame(['Hand built'], $definition->Actions()->column('Title'));
+        $this->assertSame(['Hand built', 'Approved', 'Reject changes'], $definition->Actions()->column('Title'));
     }
 
     public function testBuilderStateIsSavedWithTheDefinition(): void
     {
         $definition = WorkflowDefinition::create(['Title' => 'New']);
-        $definition->setField(WorkflowDefinitionBuilderExtension::STATE_FIELD, $this->state('', [
-            ['id' => 'new-a', 'title' => 'Review', 'type' => 'approval', 'transitions' => []],
-        ]));
+        $definition->setField(
+            WorkflowDefinitionBuilderExtension::STATE_FIELD,
+            $this->state('', $this->stagedSteps(['Review']))
+        );
         $definition->write();
 
-        $this->assertSame(['Review'], $definition->Actions()->column('Title'));
+        $this->assertSame(['Review', 'Approved', 'Reject changes'], $definition->Actions()->column('Title'));
     }
 
     public function testCurrentRevisionReplacesSteps(): void
@@ -63,7 +73,28 @@ class WorkflowDefinitionBuilderExtensionTest extends SapphireTest
         );
         $definition->write();
 
-        $this->assertSame(['New'], $definition->Actions()->column('Title'));
+        $this->assertSame(['New', 'Approved', 'Reject changes'], $definition->Actions()->column('Title'));
+    }
+
+    public function testBuilderStateTheServiceRefusesFailsTheWholeSave(): void
+    {
+        $definition = $this->createDefinitionWithStep('Review');
+        $loaded = WorkflowBuilderService::singleton()->loadDefinition((int)$definition->ID);
+        $steps = $loaded['steps'];
+        $steps[0]['transitions'][0]['transitionType'] = 'Sideways';
+
+        $definition->Title = 'Renamed with the steps';
+        $definition->setField(
+            WorkflowDefinitionBuilderExtension::STATE_FIELD,
+            $this->state($loaded['revision'], $steps)
+        );
+
+        try {
+            $definition->write();
+            $this->fail('Builder state the service refuses must not be saved');
+        } catch (ValidationException) {
+            $this->assertSame('Workflow', WorkflowDefinition::get()->byID($definition->ID)->Title);
+        }
     }
 
     public function testStaleRevisionIsRefusedAndKeepsStepsAddedElsewhere(): void
@@ -71,7 +102,7 @@ class WorkflowDefinitionBuilderExtensionTest extends SapphireTest
         $definition = $this->createDefinitionWithStep('Review');
         $loaded = WorkflowBuilderService::singleton()->loadDefinition((int)$definition->ID);
 
-        $notify = NotifyUsersWorkflowAction::create(['Title' => 'Notify author', 'Sort' => 2]);
+        $notify = NotifyUsersWorkflowAction::create(['Title' => 'Notify author', 'Sort' => 9]);
         $notify->WorkflowDefID = $definition->ID;
         $notify->write();
 
@@ -87,7 +118,10 @@ class WorkflowDefinitionBuilderExtensionTest extends SapphireTest
             $this->assertStringContainsString('changed elsewhere', $exception->getMessage());
         }
 
-        $this->assertSame(['Review', 'Notify author'], $definition->Actions()->sort('Sort')->column('Title'));
+        $this->assertSame(
+            ['Review', 'Approved', 'Reject changes', 'Notify author'],
+            $definition->Actions()->sort('Sort')->column('Title')
+        );
     }
 
     public function testUnreadableBuilderStateIsRefused(): void
@@ -114,9 +148,7 @@ class WorkflowDefinitionBuilderExtensionTest extends SapphireTest
         // nothing else to save is skipped as it is in the CMS.
         $definition = WorkflowDefinition::create(['Title' => 'Workflow', 'Sort' => 1]);
         $definition->write();
-        WorkflowBuilderService::singleton()->saveSteps($definition, [
-            ['id' => 'new-a', 'title' => $title, 'type' => 'approval', 'transitions' => []],
-        ]);
+        WorkflowBuilderService::singleton()->saveSteps($definition, $this->stagedSteps([$title]));
 
         return $definition;
     }

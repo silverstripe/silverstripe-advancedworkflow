@@ -126,6 +126,18 @@ en:
     db_UnpublishDelay: 'Unpublish delay'
   Symbiote\AdvancedWorkflow\Admin\AdvancedWorkflowAdmin:
     MENUTITLE: Workflows
+  Symbiote\AdvancedWorkflow\Controllers\WorkflowBuilderController:
+    DEFINITION_NOT_FOUND: 'Definition not found'
+    FORBIDDEN: 'You do not have permission to perform this action.'
+    MISSING_DEFINITION: 'Missing definition ID'
+    MISSING_RECORD: 'Missing ID or ClassName'
+    RECORD_NOT_FOUND: 'Record not found'
+    UNKNOWN_CLASS: 'Unknown ClassName'
+  Symbiote\AdvancedWorkflow\Enum\WorkflowTransitionDecision:
+    APPROVE: 'Approves the content'
+    AUTOMATIC: 'Work it out from where the transition leads'
+    NEITHER: 'Neither approves nor rejects'
+    REJECT: 'Rejects the content'
   Symbiote\AdvancedWorkflow\DataObjects\ImportedWorkflowTemplate:
     PLURALNAME: 'Imported Workflow Templates'
     PLURALS:
@@ -162,6 +174,7 @@ en:
     db_Finished: Finished
     has_one_BaseAction: 'Base action'
     has_one_Member: Member
+    has_one_Transition: Transition
     has_one_Workflow: Workflow
   Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition:
     PLURALNAME: 'Workflow Definitions'
@@ -205,6 +218,7 @@ en:
       one: 'A Workflow Transition'
       other: '{count} Workflow Transitions'
     SINGULARNAME: 'Workflow Transition'
+    db_Decision: Decision
     db_Sort: Sort
     db_Title: Title
     db_Type: Type
@@ -213,6 +227,7 @@ en:
     many_many_Groups: Groups
     many_many_Users: Users
   Symbiote\AdvancedWorkflow\Extensions\WorkflowApplicable:
+    CHANGED_SINCE_APPROVAL: "This content has changed since it was approved, so it can't be published yet. Submit it for review again."
     has_one_WorkflowDefinition: 'Workflow definition'
     many_many_AdditionalWorkflowDefinitions: 'Additional workflow definitions'
   Symbiote\AdvancedWorkflow\Extensions\WorkflowDefinitionBuilderExtension:
@@ -229,15 +244,37 @@ en:
     has_one_UnPublishJob: 'Un publish job'
   Symbiote\AdvancedWorkflow\Forms\GridField\GridFieldExportAction:
     Export: Export
+  Symbiote\AdvancedWorkflow\Services\WorkflowActivityService:
+    NUMBERED_STEP: '{title} ({number})'
+    SUBMITTED: Submitted
+  Symbiote\AdvancedWorkflow\Services\WorkflowAssigneeService:
+    MEMBER_NUMBER: 'Member #{id}'
+  Symbiote\AdvancedWorkflow\Services\WorkflowBuilderService:
+    CANNOT_CREATE: "You don't have permission to add steps to this workflow."
+    CANNOT_DELETE: "You don't have permission to remove \"{step}\"."
+    CANNOT_EDIT: "You don't have permission to change \"{step}\"."
+    INVALID_STEPS: "The visual builder's changes could not be read, so they were not saved. Reload the page and try again."
+    MISSING_SENDER: 'Enter a From address for "{step}". The site has no default address to send its emails from.'
+    NOT_EDITABLE: "This workflow has steps the visual builder can't show, so it can only be changed on the Main tab."
+    UNTITLED_STEP: 'Untitled step'
+  Symbiote\AdvancedWorkflow\Services\WorkflowStageInspector:
+    APPROVAL_LOOP: 'The approval path goes round in a loop, so the workflow would never finish.'
+    BRANCHING_STEP: '"{step}" offers a choice, but only Review & approve steps can.'
+    ENDS_AT_START: "The workflow's first step ends it, so nobody would review the content."
+    NO_REVIEW: 'The workflow needs at least one review stage.'
+    REJECTION_REJOINS: 'Rejecting leads back into the approval path at "{step}".'
+    REVIEW_SHAPE: '"{step}" needs exactly one Approve and one Reject transition.'
+    UNKNOWN_TARGET: "A transition from \"{step}\" leads to a step that doesn't exist."
   Symbiote\AdvancedWorkflow\Services\WorkflowStatusService:
     APPROVED: Approved
+    CANCELLED: Cancelled
     CHANGED_SINCE_APPROVAL: 'Changed since approval'
-    NUMBERED_STEP: '{title} ({number})'
+    FINISHED: Finished
+    FINISHED_WITHOUT_APPROVAL: 'Finished without approval'
     PROCESSING: Processing
     PUBLISHED: Published
     READY_TO_PUBLISH: 'Approved — Ready to publish'
     REJECTED: Rejected
-    SUBMITTED: Submitted
     SUBMIT_FOR_REVIEW: 'Submit for review'
     SUBMIT_FOR_REVIEW_WITH: 'Submit for review: {title}'
   UnpublishItemWorkflowAction:
@@ -350,6 +387,8 @@ en:
   WorkflowTransition:
     ACTION: Action
     Active: Active
+    DECISION: Decision
+    DECISION_DESCRIPTION: 'Whether choosing this transition approves or rejects the content. The workflow status panel and the publish check use this. Content counts as approved only when the last decision approved it.'
     NEXT_ACTION: 'Next Action'
     Passive: Passive
     SELECTONE: '(Select one)'

@@ -55,11 +55,14 @@ class WorkflowService implements PermissionProvider
 
     /**
      * The status panel is mounted in the page edit form only; records edited
-     * elsewhere (GridField, ModelAdmin) keep the action bar buttons.
+     * elsewhere (GridField, ModelAdmin) keep the action bar buttons. Archived
+     * pages get no panel, because starting a workflow would restore them to draft.
      */
     public function rendersWorkflowPanelFor(DataObject $record): bool
     {
-        return $this->isWorkflowPanelEnabled() && $record instanceof SiteTree;
+        return $this->isWorkflowPanelEnabled()
+            && $record instanceof SiteTree
+            && !$record->isArchived();
     }
 
     /**
@@ -116,12 +119,7 @@ class WorkflowService implements PermissionProvider
             || $dataObject->hasExtension(FileWorkflowApplicable::class)
         ) {
             if ($dataObject->WorkflowDefinitionID) {
-                $definition = WorkflowDefinition::get()->setUseCache(true)->byID($dataObject->WorkflowDefinitionID);
-
-                if ($definition) {
-                    return $definition;
-                }
-                // Definition was deleted — fall through to parent inheritance
+                return WorkflowDefinition::get()->setUseCache(true)->byID($dataObject->WorkflowDefinitionID);
             }
             if ($dataObject->hasMethod('useInheritedWorkflow') && !$dataObject->useInheritedWorkflow()) {
                 return null;

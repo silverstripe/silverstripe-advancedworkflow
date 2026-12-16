@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace Symbiote\AdvancedWorkflow\Services;
 
 use SilverStripe\Core\ClassInfo;
+use SilverStripe\Core\Config\Configurable;
 use SilverStripe\Core\Injector\Injectable;
+use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Core\Resettable;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\Versioned\Versioned;
-use Symbiote\AdvancedWorkflow\Actions\CancelWorkflowAction;
-use Symbiote\AdvancedWorkflow\DataObjects\WorkflowActionInstance;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowInstance;
 use Symbiote\AdvancedWorkflow\Enum\WorkflowOutcome;
 
@@ -19,15 +19,50 @@ use Symbiote\AdvancedWorkflow\Enum\WorkflowOutcome;
  * whether a record's current content is covered by an approval.
  *
  * Approval covers the record and everything it owns (for example elemental
- * blocks and linked files). A content signature built from their versions is
- * stored when the workflow completes; any later edit, addition or removal of
- * owned content changes the signature and so needs a new approval.
+ * blocks and linked files). When a workflow approves content, a signature of
+ * that content's field values is stored. Publishing copies content without
+ * changing it, so the signature still matches afterwards; any edit, addition
+ * or removal of owned content changes it and so needs a new approval.
  */
 class WorkflowApprovalService implements Resettable
 {
+    use Configurable;
     use Injectable;
 
     private const SIGNATURE_ALGORITHM = 'sha256';
+
+    private const BACKFILL_BATCH_SIZE = 100;
+
+    /**
+     * Fields left out of the content signature: bookkeeping that changes when
+     * content is written or published without the content itself changing.
+     *
+     * @var array<int, string>
+     */
+    private static array $signature_ignored_fields = [
+        'ID',
+        'Version',
+        'LastEdited',
+        'Created',
+        'PublishOnDate',
+        'UnPublishOnDate',
+        'DesiredPublishDate',
+        'DesiredUnPublishDate',
+        'PublishJobID',
+        'UnPublishJobID',
+        'AllowEmbargoedEditing',
+    ];
+
+    /**
+     * Fields left out for the approved record itself but not for what it owns:
+     * a page's Sort is its place in the site tree, which publishing can set,
+     * while a block's Sort is the order of the page's content.
+     *
+     * @var array<int, string>
+     */
+    private static array $record_signature_ignored_fields = [
+        'Sort',
+    ];
 
     /**
      * Most recent completed workflow of each record, keyed by base class and ID.
@@ -48,16 +83,16 @@ class WorkflowApprovalService implements Resettable
     }
 
     /**
-     * Store the outcome and content signature on a workflow that has just
-     * completed. The caller writes the instance.
+     * Store the outcome and, for an approval, the content signature on a
+     * workflow that has just completed. The caller writes the instance.
      */
     public function recordOutcome(WorkflowInstance $instance): void
     {
-        $rejected = $this->ranCancelAction($instance);
-        $instance->Outcome = $rejected ? WorkflowOutcome::Rejected->value : WorkflowOutcome::Approved->value;
+        $outcome = $this->getDecisionService()->getOutcome($instance);
+        $instance->Outcome = $outcome->value;
         $instance->ContentSignature = '';
 
-        if ($rejected) {
+        if ($outcome !== WorkflowOutcome::Approved) {
             return;
         }
 
@@ -74,10 +109,90 @@ class WorkflowApprovalService implements Resettable
     }
 
     /**
+     * Record outcomes for completed workflows that finished before outcomes
+     * were stored. Their content is not signed, because it may have changed
+     * since, so a past approval never opens publishing.
+     *
+     * @return int The number of workflows updated.
+     */
+    public function backfillOutcomes(): int
+    {
+        $updated = 0;
+
+        do {
+            $instances = WorkflowInstance::get()
+                ->filter([
+                    'WorkflowStatus' => WorkflowInstance::STATUS_COMPLETE,
+                    'Outcome' => WorkflowOutcome::Pending->value,
+                ])
+                ->limit(WorkflowApprovalService::BACKFILL_BATCH_SIZE)
+                ->toArray();
+
+            foreach ($instances as $instance) {
+                $instance->Outcome = $this->getDecisionService()->getOutcome($instance)->value;
+                $instance->ContentSignature = '';
+                $instance->write();
+                $updated++;
+            }
+        } while (count($instances) === WorkflowApprovalService::BACKFILL_BATCH_SIZE);
+
+        return $updated;
+    }
+
+    /**
      * True when the record's most recent completed workflow approved it and
      * neither the record nor anything it owns has changed since.
      */
     public function isCurrentContentApproved(DataObject $record): bool
+    {
+        return $this->matchesApprovedSignature($record, Versioned::DRAFT);
+    }
+
+    /**
+     * True when the published record and everything it owns is exactly the
+     * content its most recent completed workflow approved.
+     */
+    public function isApprovedContentPublished(DataObject $record): bool
+    {
+        if (!$record->hasExtension(Versioned::class)) {
+            return false;
+        }
+
+        return $this->matchesApprovedSignature($record, Versioned::LIVE);
+    }
+
+    /**
+     * A hash of the field values of the record and everything it owns,
+     * recursively, as they are on the given stage.
+     */
+    public function contentSignature(DataObject $record, string $stage = Versioned::DRAFT): string
+    {
+        $parts = Versioned::withVersionedMode(function () use ($record, $stage): array {
+            Versioned::set_stage($stage);
+            $staged = $this->stagedRecord($record, $stage);
+
+            if (!$staged instanceof DataObject) {
+                return [];
+            }
+
+            $parts = [$this->signaturePart($staged, static::config()->get('record_signature_ignored_fields') ?: [])];
+
+            if ($staged->hasMethod('findOwned')) {
+                foreach ($staged->findOwned(true) as $owned) {
+                    $parts[] = $this->signaturePart($owned);
+                }
+            }
+
+            return $parts;
+        });
+
+        $parts = array_values(array_unique($parts));
+        sort($parts);
+
+        return hash(WorkflowApprovalService::SIGNATURE_ALGORITHM, implode('|', $parts));
+    }
+
+    private function matchesApprovedSignature(DataObject $record, string $stage): bool
     {
         if (!$record->exists()) {
             return false;
@@ -91,7 +206,7 @@ class WorkflowApprovalService implements Resettable
 
         $signature = (string)$latest->ContentSignature;
 
-        return $signature !== '' && hash_equals($signature, $this->contentSignature($record));
+        return $signature !== '' && hash_equals($signature, $this->contentSignature($record, $stage));
     }
 
     private function getLatestCompletedWorkflow(DataObject $record): ?WorkflowInstance
@@ -112,66 +227,43 @@ class WorkflowApprovalService implements Resettable
         return WorkflowApprovalService::$latestCompletedWorkflows[$key];
     }
 
+    private function stagedRecord(DataObject $record, string $stage): ?DataObject
+    {
+        // Always read back from the database, so in-memory values (an int where
+        // the database returns a string) never change the signature.
+        $staged = $record->hasExtension(Versioned::class)
+            ? Versioned::get_by_stage($record->ClassName, $stage)->byID($record->ID)
+            : DataObject::get($record->ClassName)->byID($record->ID);
+
+        return $staged instanceof DataObject ? $staged : null;
+    }
+
     /**
-     * A hash of the draft versions of the record and everything it owns,
-     * recursively. Objects without versioning contribute their LastEdited.
+     * @param array<int, string> $alsoIgnored
      */
-    public function contentSignature(DataObject $record): string
+    private function signaturePart(DataObject $object, array $alsoIgnored = []): string
     {
-        $parts = Versioned::withVersionedMode(function () use ($record): array {
-            Versioned::set_stage(Versioned::DRAFT);
-            $draft = $this->draftRecord($record);
-            $parts = [$this->signaturePart($draft)];
+        $ignored = array_flip(array_merge(static::config()->get('signature_ignored_fields') ?: [], $alsoIgnored));
+        $values = [];
 
-            if ($draft->hasMethod('findOwned')) {
-                foreach ($draft->findOwned(true) as $owned) {
-                    $parts[] = $this->signaturePart($owned);
-                }
+        foreach (array_keys(DataObject::getSchema()->databaseFields($object->ClassName)) as $field) {
+            if (!isset($ignored[$field])) {
+                $values[$field] = $object->getField($field);
             }
-
-            return $parts;
-        });
-
-        $parts = array_values(array_unique($parts));
-        sort($parts);
-
-        return hash(WorkflowApprovalService::SIGNATURE_ALGORITHM, implode('|', $parts));
-    }
-
-    private function draftRecord(DataObject $record): DataObject
-    {
-        if (!$record->hasExtension(Versioned::class)) {
-            return $record;
         }
 
-        $draft = Versioned::get_by_stage($record->ClassName, Versioned::DRAFT)->byID($record->ID);
+        ksort($values);
 
-        return $draft instanceof DataObject ? $draft : $record;
+        return sprintf(
+            '%s#%d#%s',
+            $object->baseClass(),
+            $object->ID,
+            hash(WorkflowApprovalService::SIGNATURE_ALGORITHM, serialize($values))
+        );
     }
 
-    private function signaturePart(DataObject $object): string
+    private function getDecisionService(): WorkflowDecisionService
     {
-        $revision = $object->hasExtension(Versioned::class)
-            ? (string)$object->Version
-            : (string)$object->LastEdited;
-
-        return sprintf('%s#%d#%s', $object->baseClass(), $object->ID, $revision);
-    }
-
-    private function ranCancelAction(WorkflowInstance $instance): bool
-    {
-        $cancelActionIds = CancelWorkflowAction::get()->column('ID');
-
-        if ($cancelActionIds === []) {
-            return false;
-        }
-
-        return WorkflowActionInstance::get()
-            ->filter([
-                'WorkflowID' => $instance->ID,
-                'BaseActionID' => $cancelActionIds,
-                'Finished' => 1,
-            ])
-            ->exists();
+        return Injector::inst()->get(WorkflowDecisionService::class);
     }
 }
