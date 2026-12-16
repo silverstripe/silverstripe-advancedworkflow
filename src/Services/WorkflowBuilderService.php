@@ -206,7 +206,7 @@ class WorkflowBuilderService
         return array_merge(
             $this->getInspector()->getProblems($steps),
             $this->getPermissionErrors($definition, $steps),
-            $this->getSenderErrors($definition, $steps)
+            $this->getSenderErrors($steps, $stored)
         );
     }
 
@@ -437,31 +437,37 @@ class WorkflowBuilderService
     }
 
     /**
+     * Notify steps the save creates or changes need a From address when the
+     * site has no default one. Steps saved as they were stored are left
+     * alone, so a definition set up before the site lost its default sender
+     * can still be edited elsewhere in the builder.
+     *
      * @param array<int, array<string, mixed>> $steps
+     * @param array<int, array<string, mixed>> $stored The stored steps, in the builder's shape.
      * @return array<int, string>
      */
-    private function getSenderErrors(WorkflowDefinition $definition, array $steps): array
+    private function getSenderErrors(array $steps, array $stored): array
     {
         if ($this->hasDefaultSender()) {
             return [];
         }
 
-        $storedSenders = [];
-
-        foreach ($definition->exists() ? $definition->Actions() : [] as $action) {
-            $storedSenders[(int)$action->ID] = (string)$action->getField('EmailFrom');
-        }
-
+        $storedById = array_column($stored, null, 'id');
         $errors = [];
 
         foreach ($steps as $step) {
-            if ($step['type'] !== WorkflowStepType::Notification->value) {
+            $storedStep = $storedById[(string)$step['id']] ?? null;
+
+            if ($step['type'] !== WorkflowStepType::Notification->value
+                || !$this->isNewOrChanged($step, $storedStep)
+            ) {
                 continue;
             }
 
+            // A step posted without the field keeps its stored sender.
             $sender = array_key_exists('emailFrom', $step['config'])
                 ? $step['config']['emailFrom']
-                : ($storedSenders[(int)$step['id']] ?? '');
+                : ($storedStep['config']['emailFrom'] ?? '');
 
             if (trim((string)$sender) === '') {
                 $errors[] = _t(
@@ -473,6 +479,25 @@ class WorkflowBuilderService
         }
 
         return $errors;
+    }
+
+    /**
+     * Whether a posted step is new, or differs in title or settings from the
+     * stored step it replaces. The stored config is compared as JSON would
+     * carry it, since that is how the builder sends it back.
+     *
+     * @param array<string, mixed> $step
+     * @param array<string, mixed>|null $storedStep
+     */
+    private function isNewOrChanged(array $step, ?array $storedStep): bool
+    {
+        if ($storedStep === null) {
+            return true;
+        }
+
+        $storedConfig = json_decode(json_encode($storedStep['config'], JSON_THROW_ON_ERROR), true);
+
+        return $storedStep['title'] !== $step['title'] || $storedConfig !== $step['config'];
     }
 
     private function hasDefaultSender(): bool

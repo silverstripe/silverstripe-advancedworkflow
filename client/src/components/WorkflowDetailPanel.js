@@ -7,6 +7,7 @@ import FieldLabel from './FieldLabel';
 import { WORKFLOW_FORM_ACTION } from '../lib/cmsForm';
 import { transitionVariant } from '../lib/transitionVariant';
 import useDialogFocus from '../lib/useDialogFocus';
+import useDomId from '../lib/domId';
 import { FINISHED_STATE, isTurnedDown, resolveFinishedState } from '../lib/workflowState';
 
 const finishedNotice = (state) => ({
@@ -21,6 +22,8 @@ const finishedNotice = (state) => ({
 const WorkflowDetailPanel = ({ data, onClose, onTransition }) => {
   const [comment, setComment] = useState('');
   const panelRef = useRef(null);
+  const titleId = useDomId('workflow-detail-title');
+  const commentId = useDomId('workflow-comment');
 
   const finishedState = resolveFinishedState(data);
   const isFinished = finishedState !== null;
@@ -46,7 +49,7 @@ const WorkflowDetailPanel = ({ data, onClose, onTransition }) => {
         ref={panelRef}
         tabIndex={-1}
         role="dialog"
-        aria-labelledby="workflow-detail-title"
+        aria-labelledby={titleId}
         aria-modal="true"
       >
         {/* Header */}
@@ -58,7 +61,7 @@ const WorkflowDetailPanel = ({ data, onClose, onTransition }) => {
             >
               <Icon name={isWorkflowRejected ? 'cross' : 'dot'} />
             </span>
-            <h3 id="workflow-detail-title">
+            <h3 id={titleId}>
               {data.current || i18n._t('WorkflowPanel.WORKFLOW', 'Workflow')}
             </h3>
           </div>
@@ -137,11 +140,11 @@ const WorkflowDetailPanel = ({ data, onClose, onTransition }) => {
           {/* Comment — only shown when action allows it and workflow is active */}
           {data.allowCommenting && !isFinished && (
             <div className="workflow-detail__section">
-              <FieldLabel className="workflow-detail__label" htmlFor="workflow-comment">
+              <FieldLabel className="workflow-detail__label" htmlFor={commentId}>
                 {i18n._t('WorkflowPanel.LEAVE_COMMENT', 'Leave a Comment')}
               </FieldLabel>
               <textarea
-                id="workflow-comment"
+                id={commentId}
                 className="workflow-detail__textarea"
                 value={comment}
                 onChange={(e) => setComment(e.target.value)}

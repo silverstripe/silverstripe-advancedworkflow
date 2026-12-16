@@ -431,6 +431,24 @@ const buildReviewCluster = (rejectTargetId, notifyConfig) => {
   return { cluster: [assign, notify, approval], cancel, entryId: assign.id, approvalStep: approval };
 };
 
+/**
+ * Point every forward transition that currently targets `fromId` at
+ * `toId` instead, skipping steps in `exceptIds`. Used to splice a
+ * step into (or out of) a linear chain without touching reject edges
+ * or transition ids.
+ */
+const rewireInboundTo = (steps, fromId, toId, exceptIds) => steps.map((step) => {
+  if (exceptIds.includes(step.id)) {
+    return step;
+  }
+  return {
+    ...step,
+    transitions: transitionsOf(step).map((t) => (
+      t.nextStepId === fromId && !isRejectTransition(t) ? { ...t, nextStepId: toId } : t
+    )),
+  };
+});
+
 /** Index just before the first rejection step, so appended happy-path steps precede the reject path. */
 const rejectionInsertIndex = (steps) => {
   const rejectIds = collectRejectReachable(steps);
@@ -482,14 +500,25 @@ export const insertReviewStage = (steps, at = {}, notifyConfig = {}) => {
     setForwardTarget(prevAnchor, entryId);
   }
 
-  const insertAt = beforeStage
-    ? indexOfId(next, entryStepId(beforeStage))
-    : rejectionInsertIndex(next);
+  // Stages are read in list order, so the cluster goes straight after the
+  // stage it follows, ahead of any steps that run once that stage approves.
+  let insertAt = rejectionInsertIndex(next);
+  if (beforeStage) {
+    insertAt = indexOfId(next, entryStepId(beforeStage));
+  } else if (afterStage) {
+    insertAt = indexOfId(next, afterStage.anchor.id) + 1;
+  }
 
   next.splice(insertAt < 0 ? next.length : insertAt, 0, ...cluster);
 
   if (cancel) {
     next.push(cancel);
+  }
+
+  // A stage added in front of the first one takes over whatever led into it,
+  // so the new stage is reachable and runs first.
+  if (beforeStage && !afterStage) {
+    return rewireInboundTo(next, successorId, entryId, cluster.map((step) => step.id));
   }
 
   return next;
@@ -530,6 +559,17 @@ export const insertPublishStage = (steps, at = {}) => {
 };
 
 /**
+ * Whether a stage can be removed: every workflow keeps at least one review
+ * stage, so content is never published, or a workflow finished, unreviewed.
+ *
+ * @param {{stages: Array}} model from buildStages
+ * @param {Object} stage one of model.stages
+ * @returns {boolean}
+ */
+export const isRemovableStage = (model, stage) => stage.kind !== STAGE_KIND.REVIEW
+  || model.stages.filter((s) => s.kind === STAGE_KIND.REVIEW).length > 1;
+
+/**
  * Remove a whole stage (its support steps + anchor for a review
  * stage; the anchor for a publish stage). The previous stage's
  * forward transition is rewired to the removed stage's successor,
@@ -550,6 +590,11 @@ export const removeStage = (steps, stageId) => {
   }
 
   const stage = model.stages[stageIndex];
+
+  if (!isRemovableStage(model, stage)) {
+    return next;
+  }
+
   const removedIds = new Set([...stage.support.map((s) => s.id), stage.anchor.id]);
   const successorId = stage.approveTargetId;
 
@@ -565,24 +610,6 @@ export const removeStage = (steps, stageId) => {
       transitions: transitionsOf(step).filter((t) => !removedIds.has(t.nextStepId)),
     }));
 };
-
-/**
- * Point every forward transition that currently targets `fromId` at
- * `toId` instead, skipping steps in `exceptIds`. Used to splice a
- * step into (or out of) a linear chain without touching reject edges
- * or transition ids.
- */
-const rewireInboundTo = (steps, fromId, toId, exceptIds) => steps.map((step) => {
-  if (exceptIds.includes(step.id)) {
-    return step;
-  }
-  return {
-    ...step,
-    transitions: transitionsOf(step).map((t) => (
-      t.nextStepId === fromId && !isRejectTransition(t) ? { ...t, nextStepId: toId } : t
-    )),
-  };
-});
 
 /**
  * Insert a fresh support step into a stage in canonical order
@@ -608,8 +635,11 @@ const addSupportStep = (steps, stage, supportType, notifyConfig) => {
 /** Remove a single support step from a stage and heal the chain around it. */
 const removeSupportStep = (steps, supportStep) => {
   const successorId = (approveTransition(supportStep) || {}).nextStepId || '';
+  // With nothing to hand over to, transitions into the step are dropped
+  // rather than left pointing nowhere.
+  const healed = successorId ? rewireInboundTo(steps, supportStep.id, successorId, []) : steps;
 
-  return rewireInboundTo(steps, supportStep.id, successorId, [])
+  return healed
     .filter((step) => step.id !== supportStep.id)
     .map((step) => ({
       ...step,

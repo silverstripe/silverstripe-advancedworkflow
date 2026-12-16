@@ -36,7 +36,8 @@ content moves on to the next stage. Rejected content follows the rejection path.
   stages always go before "publish when approved", so content is only published once every stage has approved it.
 - To remove a stage and its steps, use the remove button on the stage card. If workflows in progress are waiting at
   one of its steps, the builder asks you to confirm first: saving deletes those workflows. You need the "Delete
-  workflow" permission to remove steps that have already been saved.
+  workflow" permission to remove steps that have already been saved. A workflow always keeps at least one review
+  stage, so the last one has no remove button.
 - To publish content automatically once the last stage approves it, select *Add "publish when approved"*.
 - To email the author once the last stage approves their content, select *Add "email the author when approved"*. This
   adds a step that assigns the workflow to the author, followed by a notification email.
@@ -46,8 +47,9 @@ is waiting for their review, and the author is told it has been approved. Both i
 CMS. Select the notification step to change the wording. A notification step with an empty message sends no email.
 
 The builder doesn't set a sender for these emails, so they come from the site's default email address. If your site
-has no default address, the builder marks each notification's *From address* as required, and the workflow can't be
-saved until every notification step has one.
+has no default address, the builder marks the *From address* as required on each notification step you add or change,
+and the workflow can't be saved until those steps have one. Notification steps you leave as they are keep saving
+without one.
 
 When nothing follows a stage, its approval reads "If approved → End of workflow": approving the content at that stage
 finishes the workflow as approved. Where an approval leads to the first step of another stage, the builder names the
@@ -100,4 +102,4 @@ changes again.
 
 If the builder's changes can't be saved, for example because a notification step needs a *From address* or you don't
 have permission to remove a step, the CMS shows why and **nothing in that save is stored**, including changes to the
-title or anything else on the *Main* tab. Fix the problem and save again.
+title or anything else on the *Main* tab. Your builder changes are still on screen, so fix the problem and save again.

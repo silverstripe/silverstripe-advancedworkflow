@@ -31,9 +31,10 @@ edited on the "Main" tab.
 
 Saves are checked on the server as well (`WorkflowBuilderService::validateSteps()`): the shape of
 every step and transition, the rules above, the current user's `canCreate()`, `canEdit()` and
-`canDelete()` on the actions and transitions involved, and a From address on every notify step when
-`Email.admin_email` is not set. A failed check fails validation of the whole edit form, so nothing in
-that save is stored, including changes on the "Main" tab. Removing a step that running workflows are
+`canDelete()` on the actions and transitions involved, and a From address on every notify step the
+save adds or changes when `Email.admin_email` is not set. A failed check fails validation of the
+whole edit form, so nothing in that save is stored, including changes on the "Main" tab; the form
+comes back with the builder's changes still in it. Removing a step that running workflows are
 waiting at deletes those workflows (`WorkflowAction::onAfterDelete()`), so the builder asks first.
 
 Saving keeps each action's class unless its step type was changed in the builder, so plain
@@ -65,8 +66,10 @@ When the panel is enabled:
   records keep the module's existing publish rules.
 - The approval only covers the content it approved. Editing the page, or anything it owns such as
   elemental blocks or files, requires a new approval. The check runs again when the page is published
-  (`WorkflowApplicable::onBeforePublish()`), so content edited and published in the same request is
-  refused.
+  (`WorkflowApplicable::onBeforePublishRecursive()` and `onBeforePublish()`), so content edited and
+  published in the same request is refused, including edits that only touch owned records.
+- Approving or rejecting accepts only the transitions the current step offers the current user
+  (`WorkflowInstance::validTransitions()`), whatever the submitted form contains.
 
 The panel's buttons submit the edit form. Starting a workflow saves the page first, and so do
 approving and rejecting when the current user can edit the page, so their unsaved changes are kept.
@@ -93,8 +96,9 @@ rejecting assigns the author before it ends.
 When a workflow completes, `WorkflowApprovalService` records on the `WorkflowInstance`:
 
 - `Outcome`: a `WorkflowOutcome` value. `Approved` when the last decision approved and no cancel
-  step ran after it, `Rejected` when the last decision rejected or a cancel step ran after it, and
-  `Undecided` when no decision was taken.
+  or unpublish step ran after it, `Rejected` when the last decision rejected or a cancel step ran
+  after it, and `Undecided` otherwise. Approving a request to unpublish content is not an approval to
+  publish it.
 - `ContentSignature`: for approved workflows only, a hash of the draft versions of the record and
   everything it owns, recursively (`findOwned()`). Publishing does not change it.
 

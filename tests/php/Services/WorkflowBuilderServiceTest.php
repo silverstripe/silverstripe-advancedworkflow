@@ -417,6 +417,26 @@ class WorkflowBuilderServiceTest extends SapphireTest
         $this->assertTrue($this->service->getBuilderMeta()['requiresSender']);
     }
 
+    public function testStoredNotifyStepWithoutSenderSavesUntilItIsChanged(): void
+    {
+        $definition = WorkflowDefinition::create(['Title' => 'Stored without sender']);
+        $definition->write();
+        $this->service->saveSteps($definition, [
+            $this->builderStep('n', 'Notify reviewers', 'notification', [$this->builderTransition('new-review-0')]),
+            ...$this->stagedSteps(['Review']),
+        ]);
+        Config::modify()->set(Email::class, 'admin_email', '');
+
+        $steps = $this->postedSteps((int)$definition->ID);
+        $this->assertSame([], $this->service->validateSteps($definition, $steps));
+
+        $steps[0]['config']['emailSubject'] = 'Please review';
+        $this->assertContains(
+            'Enter a From address for "Notify reviewers". The site has no default address to send its emails from.',
+            $this->service->validateSteps($definition, $steps)
+        );
+    }
+
     public function testLoadDefinitionCountsWorkflowsWaitingAtEachStep(): void
     {
         $definition = $this->createStagedDefinition(['Review']);
@@ -538,6 +558,27 @@ class WorkflowBuilderServiceTest extends SapphireTest
         $action->write();
 
         return $action;
+    }
+
+    /**
+     * A definition's steps as the builder loads them and posts them back unchanged.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function postedSteps(int $definitionId): array
+    {
+        $loaded = json_decode(
+            json_encode($this->service->loadDefinition($definitionId)['steps'], JSON_THROW_ON_ERROR),
+            true
+        );
+
+        return array_map(static fn (array $step): array => [
+            'id' => $step['id'],
+            'title' => $step['title'],
+            'type' => $step['type'],
+            'config' => $step['config'],
+            'transitions' => $step['transitions'],
+        ], $loaded);
     }
 
     private function createTransition(string $title, WorkflowAction $from, WorkflowAction $to): void

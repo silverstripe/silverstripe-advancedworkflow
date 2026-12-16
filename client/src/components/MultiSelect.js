@@ -28,22 +28,31 @@ const useAsyncSearch = ({ onSearch, open, query, isAsync, setLabelCache }) => {
       return undefined;
     }
     setLoading(true);
+    // Only the latest search may answer: a slower, earlier one is ignored.
+    let current = true;
     const timer = setTimeout(() => {
       Promise.resolve(onSearch(query.trim()))
         .then((res) => {
+          if (!current) return;
           const list = Array.isArray(res) ? res : [];
           setResults(list);
           setFailed(false);
           setLabelCache((cache) => list.reduce((next, o) => ({ ...next, [String(o.id)]: o.name }), cache));
         })
         .catch(() => {
+          if (!current) return;
           setResults([]);
           setFailed(true);
         })
-        .finally(() => setLoading(false));
+        .finally(() => {
+          if (current) setLoading(false);
+        });
     }, SEARCH_DELAY_MS);
 
-    return () => clearTimeout(timer);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
   }, [query, open, isAsync, onSearch, attempt, setLabelCache]);
 
   return {

@@ -20,6 +20,7 @@ export default function StageCard({
   selectedId,
   stepTitle,
   canRemove = () => true,
+  canRemoveStage = true,
   onSelectStep,
   onAddSupport,
   onRemoveSupport,
@@ -141,7 +142,7 @@ export default function StageCard({
               )}
           </span>
         </div>
-        {[...stage.support, stage.anchor].every(canRemove) && (
+        {canRemoveStage && [...stage.support, stage.anchor].every(canRemove) && (
         <button
           type="button"
           className="wf-builder__stage-remove"

@@ -3,7 +3,7 @@ import { renderToString } from 'react-dom/server';
 import StageCard from '../src/components/StageCard';
 import WorkflowBuilder from '../src/components/WorkflowBuilder';
 import WorkflowStatusBar from '../src/components/WorkflowStatusBar';
-import StepTracker from '../src/components/StepTracker';
+import StepTracker, { connectorStatus, STEP_STATUS } from '../src/components/StepTracker';
 import MultiSelect from '../src/components/MultiSelect';
 import StepEditor from '../src/components/StepEditor';
 import BuilderStepSection from '../src/components/BuilderStepSection';
@@ -123,6 +123,24 @@ describe('accessible markup', () => {
     expect(html).toContain(', Current step');
     expect(html).toContain(', Completed');
     expect(html).not.toContain('progressbar');
+  });
+
+  it('draws only the lines the workflow travelled, in the rejection colour into a rejection', () => {
+    const rejected = [
+      { id: 'submitted', title: 'Submitted', status: 'completed' },
+      { id: 'review', title: 'Review', status: 'completed' },
+      { id: 'sign-off', title: 'Sign-off', status: 'pending' },
+      { id: 'outcome', title: 'Rejected', status: 'rejected' },
+    ];
+    const html = renderToString(<StepTracker steps={rejected} currentIndex={3} />);
+
+    expect(html.match(/workflow-tracker__connector--[a-z]+/g)).toEqual([
+      'workflow-tracker__connector--completed',
+      'workflow-tracker__connector--pending',
+      'workflow-tracker__connector--pending',
+    ]);
+    expect(connectorStatus(STEP_STATUS.COMPLETED, STEP_STATUS.REJECTED)).toBe(STEP_STATUS.REJECTED);
+    expect(connectorStatus(STEP_STATUS.COMPLETED, STEP_STATUS.ACTIVE)).toBe(STEP_STATUS.COMPLETED);
   });
 
   it('gives View Details an accessible name that matches its text', () => {

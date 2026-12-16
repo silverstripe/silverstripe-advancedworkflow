@@ -369,6 +369,10 @@ $wf-transition-normal: 0.25s ease;
     &--pending {
       background: $cms-border-default;
     }
+
+    &--rejected {
+      background: $cms-text-danger;
+    }
   }
 
   &__count {

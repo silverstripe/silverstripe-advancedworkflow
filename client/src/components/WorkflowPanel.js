@@ -27,8 +27,10 @@ const WorkflowPanel = ({ recordID, className }) => {
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  const load = useCallback(() => {
-    setLoading(true);
+  // A retry keeps the error on screen until it is answered, so focus stays
+  // on its "Try again" button rather than being lost with it.
+  const load = useCallback((isRetry = false) => {
+    if (!isRetry) setLoading(true);
     getJson(ENDPOINT.WORKFLOW_DATA, { ID: recordID, ClassName: className })
       .then(({ status, data: result }) => {
         const outcome = classifyWorkflowResponse(status);
@@ -73,7 +75,7 @@ const WorkflowPanel = ({ recordID, className }) => {
       <div className="workflow-panel workflow-panel--error" role="alert">
         <span>{loadErrorMessage(error)}</span>
         {error === RESPONSE_FAILED && (
-          <button type="button" className="workflow-panel__retry" onClick={load}>
+          <button type="button" className="workflow-panel__retry" onClick={() => load(true)}>
             {i18n._t('WorkflowPanel.TRY_AGAIN', 'Try again')}
           </button>
         )}

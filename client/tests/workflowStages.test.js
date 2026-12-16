@@ -11,6 +11,7 @@ import {
   insertReviewStage,
   insertPublishStage,
   removeStage,
+  isRemovableStage,
   setSupportEnabled,
   appendApprovedSteps,
   appendAuthorNotification,
@@ -324,9 +325,9 @@ describe('workflow ends', () => {
   it('drops an end step left first in the list with nothing leading into it', () => {
     const steps = ensureWorkflowEnds(singleStage());
     const end = steps.find((s) => s.type === STEP_TYPES.END);
-    const withEndFirst = [end, ...steps.filter((s) => s !== end)];
+    const withEndFirst = [end, ...steps.filter((s) => s.type === STEP_TYPES.CANCEL)];
 
-    const next = ensureWorkflowEnds(removeStage(withEndFirst, 'stage-3'));
+    const next = ensureWorkflowEnds(withEndFirst);
 
     expect(next.find((s) => s.type === STEP_TYPES.END)).toBeUndefined();
     expect(next.map((s) => s.type)).toEqual([STEP_TYPES.CANCEL]);
@@ -472,5 +473,71 @@ describe('insertPublishStage', () => {
 
     expect(next.find((s) => s.id === '6').transitions.find((t) => t.id === 't7').nextStepId).toBe(publish.id);
     expect(publish.transitions[0].nextStepId).toBe('7');
+  });
+});
+
+describe('insertReviewStage list order', () => {
+  it('adds a stage at the end ahead of the steps that run on approval', () => {
+    const single = insertReviewStage([]);
+    const withAuthor = appendAuthorNotification(single, {
+      assignTitle: 'Assign the author', notifyTitle: 'Notify the author', emailSubject: 's', emailTemplate: 'b',
+    });
+    const firstStage = buildStages(withAuthor).stages[0];
+
+    const m = buildStages(insertReviewStage(withAuthor, { afterStageId: firstStage.id }));
+
+    expect(m.stages).toHaveLength(2);
+    expect(m.stages[1].support.map((s) => s.type)).toEqual([STEP_TYPES.ASSIGN, STEP_TYPES.NOTIFICATION]);
+    expect(m.approvedOutcome.map((s) => s.title)).toEqual(['Assign the author', 'Notify the author']);
+  });
+
+  it('makes a stage added before the first one reachable from what led into it', () => {
+    const steps = [
+      step('1', 'Set status', STEP_TYPES.SET_PROPERTY, [tx('t1', 'Next', '3')]),
+      step('3', 'Review', STEP_TYPES.APPROVAL, [
+        tx('t3', 'Approve', '', TRANSITION_DECISION.APPROVE), tx('t4', 'Reject', '4', TRANSITION_DECISION.REJECT),
+      ]),
+      step('4', 'Reject changes', STEP_TYPES.CANCEL),
+    ];
+    const firstStage = buildStages(steps).stages[0];
+
+    const next = insertReviewStage(steps, { beforeStageId: firstStage.id });
+    const newEntry = entryStepId(buildStages(next).stages[0]);
+
+    expect(next.find((s) => s.id === '1').transitions[0].nextStepId).toBe(newEntry);
+    expect(next.find((s) => s.id === '3').transitions[1].nextStepId).toBe('4');
+  });
+});
+
+describe('removing stages and steps', () => {
+  it('keeps the only review stage', () => {
+    const steps = insertReviewStage([]);
+    const m = buildStages(steps);
+
+    expect(isRemovableStage(m, m.stages[0])).toBe(false);
+    expect(removeStage(steps, m.stages[0].id)).toEqual(steps);
+  });
+
+  it('removes a review stage while another remains', () => {
+    const m = buildStages(exampleSteps());
+
+    expect(isRemovableStage(m, m.stages[1])).toBe(true);
+  });
+
+  it('drops transitions into a removed support step that led nowhere', () => {
+    const steps = [
+      step('1', 'Assign', STEP_TYPES.ASSIGN, [tx('t1', 'Notify', '2')]),
+      step('2', 'Notify', STEP_TYPES.NOTIFICATION),
+      step('3', 'Review', STEP_TYPES.APPROVAL, [
+        tx('t3', 'Approve', '2', TRANSITION_DECISION.APPROVE), tx('t4', 'Reject', '4', TRANSITION_DECISION.REJECT),
+      ]),
+      step('4', 'Reject changes', STEP_TYPES.CANCEL),
+    ];
+    const stage = buildStages(steps).stages.find((s) => s.support.some((x) => x.id === '2'));
+    expect(stage).toBeDefined();
+
+    const next = setSupportEnabled(steps, stage.id, STEP_TYPES.NOTIFICATION, false);
+
+    expect(next.flatMap((s) => s.transitions).some((t) => t.nextStepId === '')).toBe(false);
   });
 });

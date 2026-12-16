@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ENDPOINT, getJson } from './api';
 import { classifyLoadFailure } from './workflowResponse';
 
@@ -37,8 +37,6 @@ export default function useBuilderData(definitionId) {
   const [loadFailure, setLoadFailure] = useState(null);
   const [meta, setMeta] = useState(EMPTY_META);
   const [metaState, setMetaState] = useState(LOAD_STATE.LOADING);
-  // The steps as loaded; anything else is an unsaved change.
-  const loadedStepsRef = useRef(EMPTY_DEFINITION.steps);
 
   const loadMeta = useCallback(() => {
     setMetaState(LOAD_STATE.LOADING);
@@ -69,7 +67,6 @@ export default function useBuilderData(definitionId) {
           steps: Array.isArray(data.steps) ? data.steps : [],
           problems: Array.isArray(data.problems) ? data.problems : [],
         };
-        loadedStepsRef.current = loaded.steps;
         setDefinition(loaded);
         setLoadState(LOAD_STATE.READY);
       })
@@ -99,7 +96,6 @@ export default function useBuilderData(definitionId) {
     loadState,
     loadFailure,
     loadDefinition,
-    loadedStepsRef,
     meta,
     metaState,
     loadMeta,

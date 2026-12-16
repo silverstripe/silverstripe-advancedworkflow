@@ -13,16 +13,19 @@ import {
   insertReviewStage,
   insertPublishStage,
   removeStage as removeStageOp,
+  isRemovableStage,
   setDefaultTitles,
   setSupportEnabled,
   appendAuthorNotification,
-  ensureWorkflowEnds,
   entryStepId,
 } from '../lib/workflowStages';
 import { metaFor } from '../lib/stepMeta';
-import { setFormValue, setTrackedFormValue } from '../lib/cmsForm';
+import { getFormValue, setFormValue, setTrackedFormValue } from '../lib/cmsForm';
 import useDomId from '../lib/domId';
 import useBuilderData, { LOAD_STATE } from '../lib/useBuilderData';
+import {
+  NO_EDIT, isEditOf, isNewOrChanged, postedState, restorableSteps,
+} from '../lib/builderState';
 import { LOAD_FAILURE } from '../lib/workflowResponse';
 
 export { LOAD_STATE };
@@ -147,18 +150,31 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
   useState(applyTranslatedTitles);
   const data = useBuilderData(definitionId);
   const { definition } = data;
-  const [steps, setSteps] = useState(definition.steps);
+  const [edit, setEdit] = useState(NO_EDIT);
+  const isEdited = isEditOf(edit, definition);
+  const steps = isEdited ? edit.steps : definition.steps;
+  const setSteps = (next) => setEdit((current) => {
+    const base = isEditOf(current, definition) ? current.steps : definition.steps;
+    return { definition, steps: typeof next === 'function' ? next(base) : next };
+  });
   const [selectedId, setSelectedId] = useState(null);
   const idBase = useDomId('wf-builder');
   const fieldId = (...parts) => [idBase, ...parts].join('-');
   const rootRef = useRef(null);
 
   useEffect(() => {
-    setSteps(definition.steps);
     setSelectedId(null);
-    // A form shown again after a failed save still carries the changes that
-    // failed; they no longer match what was just loaded.
-    if (stateField && rootRef.current && data.loadState === LOAD_STATE.READY) {
+    if (!stateField || !rootRef.current || data.loadState !== LOAD_STATE.READY) {
+      return;
+    }
+
+    const restored = definition.editable
+      ? restorableSteps(getFormValue(rootRef.current, stateField), definition)
+      : null;
+
+    if (restored) {
+      setEdit({ definition, steps: restored });
+    } else {
       setFormValue(rootRef.current, stateField, '');
     }
   }, [definition]);
@@ -166,21 +182,13 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
   // Hand changed steps to the edit form, which saves them and warns before
   // they are lost.
   useEffect(() => {
-    if (!stateField || !rootRef.current || !definition.editable || steps === data.loadedStepsRef.current) {
+    const state = postedState(edit, definition);
+    if (!stateField || !rootRef.current || state === null) {
       return;
     }
 
-    setTrackedFormValue(rootRef.current, stateField, JSON.stringify({
-      revision: definition.revision,
-      steps: ensureWorkflowEnds(steps).map((s) => ({
-        id: s.id,
-        title: s.title,
-        type: s.type,
-        config: s.config || {},
-        transitions: s.transitions || [],
-      })),
-    }));
-  }, [steps, definition, stateField, data.loadedStepsRef]);
+    setTrackedFormValue(rootRef.current, stateField, state);
+  }, [edit, definition, stateField]);
 
   const model = buildStages(steps);
   const stageStepsOf = (stage) => [...stage.support, stage.anchor];
@@ -304,6 +312,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
             selectedId={selectedId}
             stepTitle={stepTitle}
             canRemove={isRemovable}
+            canRemoveStage={isRemovableStage(model, stage)}
             onSelectStep={setSelectedId}
             onAddSupport={(stageId, type) => setSteps(setSupportEnabled(steps, stageId, type, true, reviewerEmail()))}
             onRemoveSupport={removeSupport}
@@ -455,7 +464,7 @@ export default function WorkflowBuilder({ definitionId, stateField }) {
               step={selectedStep}
               steps={steps}
               isManaged={managedIds.has(selectedStep.id)}
-              requiresSender={Boolean(data.meta.requiresSender)}
+              requiresSender={Boolean(data.meta.requiresSender) && isNewOrChanged(selectedStep, definition.steps)}
               canRemove={isRemovable(selectedStep)}
               fieldId={fieldId}
               renderPicker={renderPicker}

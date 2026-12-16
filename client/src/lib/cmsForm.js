@@ -59,6 +59,19 @@ export default function submitWorkflowAction(button, values = {}) {
 const findFormField = (element, name) => jQuery(element).closest(EDIT_FORM_SELECTOR).find(`[name="${name}"]`);
 
 /**
+ * Read a field of the CMS edit form that contains `element`.
+ *
+ * @param {Element} element any element inside the edit form
+ * @param {string} name the field's name
+ * @returns {string} the field's value, or '' when there is no such field
+ */
+export const getFormValue = (element, name) => {
+  const value = findFormField(element, name).val();
+
+  return typeof value === 'string' ? value : '';
+};
+
+/**
  * Set a field of the CMS edit form that contains `element` without marking
  * the form as changed.
  *

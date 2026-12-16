@@ -36,6 +36,17 @@ const stepStatus = (step, index, currentIndex, isRejected) => {
 };
 
 /**
+ * The line between two steps shows whether the workflow travelled it: not
+ * when either end is still to come, in the rejection colour when it led to
+ * or from a rejection, and as completed otherwise.
+ */
+export const connectorStatus = (fromStatus, toStatus) => {
+  if (fromStatus === STEP_STATUS.PENDING || toStatus === STEP_STATUS.PENDING) return STEP_STATUS.PENDING;
+  if (fromStatus === STEP_STATUS.REJECTED || toStatus === STEP_STATUS.REJECTED) return STEP_STATUS.REJECTED;
+  return STEP_STATUS.COMPLETED;
+};
+
+/**
  * The workflow's steps as an ordered list. Each step's state is given in
  * text as well as by its icon and colour, and the current step carries
  * aria-current. The compact variant hides the labels on screen only.
@@ -45,13 +56,15 @@ const StepTracker = ({
 }) => {
   if (!steps || steps.length === 0) return null;
 
+  const statuses = steps.map((step, i) => stepStatus(step, i, currentIndex, isRejected));
+
   const list = (
     <ol
       className={`workflow-tracker workflow-tracker--${compact ? 'compact' : 'full'}`}
       aria-label={i18n._t('WorkflowPanel.PROGRESS_LABEL', 'Workflow progress')}
     >
       {steps.map((step, i) => {
-        const status = stepStatus(step, i, currentIndex, isRejected);
+        const status = statuses[i];
         const stateText = statusLabel(status);
 
         return (
@@ -67,7 +80,7 @@ const StepTracker = ({
             {i < steps.length - 1 && (
               <span
                 className={`workflow-tracker__connector workflow-tracker__connector--${
-                  i < currentIndex ? STEP_STATUS.COMPLETED : STEP_STATUS.PENDING
+                  connectorStatus(status, statuses[i + 1])
                 }`}
                 aria-hidden="true"
               />
