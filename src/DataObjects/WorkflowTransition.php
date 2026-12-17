@@ -16,6 +16,7 @@ use SilverStripe\Security\Group;
 use SilverStripe\Security\Member;
 use SilverStripe\Security\Permission;
 use SilverStripe\Security\Security;
+use Symbiote\AdvancedWorkflow\Enum\WorkflowTransitionDecision;
 use Symbiote\AdvancedWorkflow\Forms\AWRequiredFieldsValidator;
 
 /**
@@ -42,7 +43,9 @@ class WorkflowTransition extends DataObject
     private static $db = array(
         'Title'     => 'Varchar(128)',
         'Sort'      => 'Int',
-        'Type'      => "Enum('Active, Passive', 'Active')"
+        'Type'      => "Enum('Active, Passive', 'Active')",
+        // A WorkflowTransitionDecision value: whether following it approves or rejects the content.
+        'Decision'  => 'Int',
     );
 
     private static $default_sort = 'Sort';
@@ -145,6 +148,16 @@ class WorkflowTransition extends DataObject
             _t('WorkflowTransition.TYPE', 'Type'),
             $typeOptions
         ));
+        $fields->addFieldToTab(
+            'Root.Main',
+            DropdownField::create('Decision', $this->fieldLabel('Decision'), WorkflowTransitionDecision::options())
+                ->setDescription(_t(
+                    'WorkflowTransition.DECISION_DESCRIPTION',
+                    'Whether choosing this transition approves or rejects the content. The workflow status panel '
+                        . 'and the publish check use this. Content counts as approved only when the last decision '
+                        . 'approved it.'
+                ))
+        );
 
         $members = Member::get();
         $fields->findOrMakeTab(
@@ -171,6 +184,7 @@ class WorkflowTransition extends DataObject
         $labels['Title'] = _t('WorkflowAction.TITLE', 'Title');
         $labels['ActionID'] = _t('WorkflowTransition.ACTION', 'Action');
         $labels['NextActionID'] = _t('WorkflowTransition.NEXT_ACTION', 'Next Action');
+        $labels['Decision'] = _t('WorkflowTransition.DECISION', 'Decision');
 
         return $labels;
     }

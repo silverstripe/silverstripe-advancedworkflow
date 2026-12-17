@@ -31,6 +31,7 @@ use SilverStripe\Versioned\Versioned;
 use Symbiote\AdvancedWorkflow\Actions\AssignUsersToWorkflowAction;
 use Symbiote\AdvancedWorkflow\Extensions\WorkflowApplicable;
 use Symbiote\AdvancedWorkflow\Extensions\FileWorkflowApplicable;
+use Symbiote\AdvancedWorkflow\Services\WorkflowApprovalService;
 use Symbiote\AdvancedWorkflow\Services\WorkflowService;
 
 /**
@@ -53,11 +54,19 @@ use Symbiote\AdvancedWorkflow\Services\WorkflowService;
  */
 class WorkflowInstance extends DataObject
 {
+    public const STATUS_COMPLETE = 'Complete';
+
+    public const STATUS_CANCELLED = 'Cancelled';
+
     private static $db = array(
         'Title'             => 'Varchar(128)',
         'WorkflowStatus'    => "Enum('Active,Paused,Complete,Cancelled','Active')",
         'TargetClass'       => 'Varchar(255)',
         'TargetID'          => 'Int',
+        // A WorkflowOutcome value, set when the workflow completes.
+        'Outcome'           => 'Int',
+        // WorkflowApprovalService::contentSignature() of the approved content.
+        'ContentSignature'  => 'Varchar(64)',
     );
 
     private static $has_one = array(
@@ -200,6 +209,28 @@ class WorkflowInstance extends DataObject
             unset($this->record['DirectUpdate']);
             $this->updateWorkflow($vars);
         }
+    }
+
+    protected function onAfterWrite()
+    {
+        parent::onAfterWrite();
+        WorkflowApprovalService::reset();
+    }
+
+    protected function onAfterDelete()
+    {
+        parent::onAfterDelete();
+        WorkflowApprovalService::reset();
+    }
+
+    /**
+     * Workflows that completed before outcomes were stored get one, so the
+     * status panel can tell an old rejection from an old approval.
+     */
+    public function requireDefaultRecords()
+    {
+        parent::requireDefaultRecords();
+        Injector::inst()->get(WorkflowApprovalService::class)->backfillOutcomes();
     }
 
     /**
@@ -410,12 +441,16 @@ class WorkflowInstance extends DataObject
         // if the action finished, and there's only one available transition then
         // move onto that step - otherwise check if the workflow has finished.
         if ($transition) {
+            // Nobody chose this transition, so it must not count as a decision.
+            $action->FollowedAutomatically = true;
+            $action->write();
             $this->performTransition($transition);
         } else {
             // see if there are any transitions available, even if they are not valid.
             if ($action->Finished && !count($action->BaseAction()->Transitions() ?? [])) {
-                $this->WorkflowStatus  = 'Complete';
+                $this->WorkflowStatus  = WorkflowInstance::STATUS_COMPLETE;
                 $this->CurrentActionID = 0;
+                Injector::inst()->get(WorkflowApprovalService::class)->recordOutcome($this);
             } else {
                 $this->WorkflowStatus = 'Paused';
             }

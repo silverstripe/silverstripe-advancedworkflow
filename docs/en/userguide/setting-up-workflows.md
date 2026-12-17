@@ -15,6 +15,12 @@ Approve’ workflow with the following features:
 
 ![Flow diagram of advanced workflow objective](_images/advancedworkflow-review-and-approve.jpg)
 
+> [!TIP]
+> You can build most of this workflow as a review stage in the *Visual builder* tab of a workflow: assigning and
+> emailing the Content Publishers, their approval or rejection, emailing the author once the content is approved, and
+> publishing it. The builder can't add the email that tells the author their content was rejected; add that on the
+> *Main* tab after the rejection step. See [building workflows with the visual builder](workflow-visual-builder.md).
+
 ## Step 1. Set up user groups
 
 CMS administrators must first set up user groups to be configured in the Workflow. See

@@ -2,11 +2,13 @@
 
 namespace Symbiote\AdvancedWorkflow\Extensions;
 
+use SilverStripe\CMS\Controllers\CMSMain;
 use SilverStripe\Control\Controller;
 use SilverStripe\Control\HTTPRequest;
 use SilverStripe\Control\RequestHandler;
 use SilverStripe\Core\Extension;
 use SilverStripe\Core\Manifest\ModuleLoader;
+use SilverStripe\Core\Validation\ValidationException;
 use SilverStripe\Forms\Form;
 use SilverStripe\Forms\GridField\GridFieldDetailForm_ItemRequest;
 use SilverStripe\ORM\DataObject;
@@ -143,6 +145,25 @@ class AdvancedWorkflowExtension extends Extension
             return null;
         }
 
+        // Only the transitions the current step offers this user may be taken.
+        // An approval can let editors publish, so the form's list is not trusted.
+        $transitionId = (int)($data['TransitionID'] ?? 0);
+        if ($transitionId > 0 && !$workflow->validTransitions()->find('ID', $transitionId)) {
+            throw ValidationException::create(_t(
+                __CLASS__ . '.TRANSITION_NOT_ALLOWED',
+                'That action is not available at this step of the workflow.'
+            ));
+        }
+
+        // The status panel promises that approving or rejecting keeps unsaved
+        // edits, so they are saved first when the user may edit the record.
+        if ($this->getOwner() instanceof CMSMain
+            && $service->rendersWorkflowPanelFor($record)
+            && $record->canEdit()
+        ) {
+            $this->saveAsDraftWithAction($form, $record);
+        }
+
         $allowedFields = $workflow->getWorkflowFields()->saveableFields();
         unset($allowedFields['TransitionID']);
 
@@ -152,8 +173,8 @@ class AdvancedWorkflowExtension extends Extension
             $action->write();
         }
 
-        if (isset($data['TransitionID']) && $data['TransitionID']) {
-            $service->executeTransition($record, $data['TransitionID']);
+        if ($transitionId > 0) {
+            $service->executeTransition($record, $transitionId);
         } else {
             // otherwise, just try to execute the current workflow to see if it
             // can now proceed based on user input

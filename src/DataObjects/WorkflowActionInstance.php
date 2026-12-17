@@ -26,18 +26,24 @@ use SilverStripe\Security\Security;
  * @method WorkflowInstance Workflow()
  * @method WorkflowAction BaseAction()
  * @method Member Member()
+ * @method WorkflowTransition Transition()
  */
 class WorkflowActionInstance extends DataObject
 {
     private static $db = array(
         'Comment'  => 'Text',
-        'Finished' => 'Boolean'
+        'Finished' => 'Boolean',
+        // Whether the engine left the step by itself, through the only valid
+        // transition, rather than a person choosing it.
+        'FollowedAutomatically' => 'Boolean',
     );
 
     private static $has_one = array(
         'Workflow'   => WorkflowInstance::class,
         'BaseAction' => WorkflowAction::class,
         'Member'     => Member::class,
+        // The transition the workflow left this step through.
+        'Transition' => WorkflowTransition::class,
     );
 
     private static $summary_fields = array(
@@ -221,6 +227,7 @@ class WorkflowActionInstance extends DataObject
     public function actionComplete(WorkflowTransition $transition)
     {
         $this->MemberID = Security::getCurrentUser()->ID;
+        $this->TransitionID = $transition->ID;
         $this->write();
         $this->extend('onActionComplete', $transition);
     }

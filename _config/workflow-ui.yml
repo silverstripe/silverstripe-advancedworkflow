@@ -1,0 +1,17 @@
+---
+Name: workflow-ui
+After:
+  - 'workflowconfig'
+---
+SilverStripe\CMS\Controllers\CMSMain:
+  extensions:
+    - Symbiote\AdvancedWorkflow\Extensions\WorkflowUIExtension
+
+SilverStripe\ORM\DataObject:
+  extensions:
+    - Symbiote\AdvancedWorkflow\Extensions\WorkflowOwnedRecordExtension
+    - Symbiote\AdvancedWorkflow\Extensions\WorkflowApprovalCacheExtension
+
+Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition:
+  extensions:
+    - Symbiote\AdvancedWorkflow\Extensions\WorkflowDefinitionBuilderExtension

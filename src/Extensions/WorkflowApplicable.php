@@ -2,8 +2,10 @@
 
 namespace Symbiote\AdvancedWorkflow\Extensions;
 
+use SilverStripe\CMS\Controllers\CMSMain;
 use SilverStripe\Control\Controller;
 use SilverStripe\Control\Director;
+use SilverStripe\Core\Injector\Injector;
 use SilverStripe\Forms\DropdownField;
 use SilverStripe\Forms\FieldList;
 use SilverStripe\Forms\FormAction;
@@ -18,6 +20,8 @@ use SilverStripe\Forms\Tab;
 use SilverStripe\Forms\TabSet;
 use SilverStripe\ORM\CMSPreviewable;
 use SilverStripe\Core\Extension;
+use SilverStripe\Core\Validation\ValidationException;
+use SilverStripe\Core\Validation\ValidationResult;
 use SilverStripe\ORM\DataList;
 use SilverStripe\ORM\DataObject;
 use SilverStripe\ORM\ManyManyList;
@@ -26,6 +30,7 @@ use SilverStripe\Security\Security;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowActionInstance;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowInstance;
+use Symbiote\AdvancedWorkflow\Services\WorkflowApprovalService;
 use Symbiote\AdvancedWorkflow\Services\WorkflowService;
 use Symbiote\QueuedJobs\Services\AbstractQueuedJob;
 
@@ -45,6 +50,12 @@ use Symbiote\QueuedJobs\Services\AbstractQueuedJob;
  */
 class WorkflowApplicable extends Extension
 {
+    /**
+     * Code of the validation message that refuses publishing content changed
+     * since it was approved, so the CMS can tell that refusal apart.
+     */
+    public const CHANGED_SINCE_APPROVAL = 'workflowChangedSinceApproval';
+
     private static $has_one = [
         'WorkflowDefinition' => WorkflowDefinition::class,
     ];
@@ -126,12 +137,9 @@ class WorkflowApplicable extends Extension
             $this->updateFields($fields);
         }
 
-        // Instantiate a hidden form field to pass the triggered workflow definition through,
-        // allowing a dynamic form action.
-
-        $fields->push(HiddenField::create(
-            'TriggeredWorkflowID'
-        ));
+        // Carries the chosen definition to AdvancedWorkflowExtension::startworkflow()
+        // when a workflow is started from the edit form.
+        $fields->push(HiddenField::create('TriggeredWorkflowID'));
     }
 
     public function updateFields(FieldList $fields)
@@ -195,6 +203,10 @@ class WorkflowApplicable extends Extension
 
     protected function updateCMSActions(FieldList $actions)
     {
+        if ($this->rendersWorkflowPanel()) {
+            return;
+        }
+
         $active = $this->getWorkflowService()->getWorkflowFor($this->owner);
         $c = Controller::curr();
         if ($c && $c->hasExtension(AdvancedWorkflowExtension::class) && !$this->owner->isArchived()) {
@@ -286,6 +298,16 @@ class WorkflowApplicable extends Extension
         }
     }
 
+    /**
+     * The status panel holds the workflow buttons on the page edit form, so the
+     * action bar must not duplicate them there.
+     */
+    private function rendersWorkflowPanel(): bool
+    {
+        return Controller::curr() instanceof CMSMain
+            && $this->getWorkflowService()->rendersWorkflowPanelFor($this->owner);
+    }
+
     protected function createActionMenu()
     {
         $rootTabSet = new TabSet('ActionMenus');
@@ -328,6 +350,80 @@ class WorkflowApplicable extends Extension
         $urlFrag = 'admin/workflows/Symbiote-AdvancedWorkflow-DataObjects-WorkflowDefinition/EditForm/field';
         $urlInst = $this->getWorkflowInstance();
         return Controller::join_links($urlBase, $urlFrag, 'PendingObjects', 'item', $urlInst->ID, 'edit');
+    }
+
+    /**
+     * canPublish() sees the record as it is stored, before the CMS saves the
+     * submitted form and publishes it. When only an approval lets the current
+     * user publish, the content about to go live must still be the approved
+     * content, so unapproved edits can't be saved and published in one click.
+     *
+     * @throws ValidationException When the content changed since it was approved.
+     */
+    protected function onBeforePublish(): void
+    {
+        $this->assertPublishingApprovedContent();
+    }
+
+    /**
+     * A recursive publish only publishes the record itself when its own row
+     * changed, so edits to owned records (such as blocks) are checked here,
+     * before anything in the change set goes live.
+     *
+     * @throws ValidationException When the content changed since it was approved.
+     */
+    protected function onBeforePublishRecursive(?DataObject $original): void
+    {
+        $this->assertPublishingApprovedContent();
+    }
+
+    /**
+     * @throws ValidationException When the current user relies on an approval
+     *     to publish and the content changed since it was approved.
+     */
+    private function assertPublishingApprovedContent(): void
+    {
+        if ($this->isPublishJobRunning() || !$this->reliesOnApprovalToPublish()) {
+            return;
+        }
+
+        if ($this->getApprovalService()->isCurrentContentApproved($this->owner)) {
+            return;
+        }
+
+        throw ValidationException::create(ValidationResult::create()->addError(
+            _t(
+                __CLASS__ . '.CHANGED_SINCE_APPROVAL',
+                'This content has changed since it was approved, so it can\'t be published yet. '
+                    . 'Submit it for review again.'
+            ),
+            ValidationResult::TYPE_ERROR,
+            WorkflowApplicable::CHANGED_SINCE_APPROVAL
+        ));
+    }
+
+    /**
+     * Whether the current user may publish this record only because a
+     * workflow approved it. A running workflow decides publishing itself, and
+     * anything that publishes without a logged-in user is left as it was.
+     */
+    private function reliesOnApprovalToPublish(): bool
+    {
+        $member = Security::getCurrentUser();
+        $service = $this->getWorkflowService();
+
+        if (!$member || !$service->rendersWorkflowPanelFor($this->owner) || $service->getWorkflowFor($this->owner)) {
+            return false;
+        }
+
+        $definition = $service->getDefinitionFor($this->owner);
+
+        return $definition instanceof WorkflowDefinition && !$definition->canWorkflowPublish($member, $this->owner);
+    }
+
+    private function getApprovalService(): WorkflowApprovalService
+    {
+        return Injector::inst()->get(WorkflowApprovalService::class);
     }
 
     /**
@@ -409,6 +505,16 @@ class WorkflowApplicable extends Extension
             if (!is_null($publish)) {
                 return $publish;
             }
+        }
+
+        // On records that show the status panel, an approval lifts the
+        // workflow's own publish restriction only; the record's usual publish
+        // permissions still decide. onBeforePublish() checks the approval
+        // again against the content that is actually published.
+        if ($this->getWorkflowService()->rendersWorkflowPanelFor($this->owner)
+            && $this->getApprovalService()->isCurrentContentApproved($this->owner)
+        ) {
+            return null;
         }
 
         // use definition to determine if publishing directly is allowed
