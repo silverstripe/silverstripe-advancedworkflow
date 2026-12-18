@@ -22,7 +22,9 @@ use SilverStripe\ORM\DataObject;
 use SilverStripe\Security\Member;
 use SilverStripe\Security\Permission;
 use SilverStripe\Security\Security;
+use SilverStripe\Versioned\Versioned;
 use SilverStripe\View\Requirements;
+use Symbiote\AdvancedWorkflow\DataObjects\WorkflowActionInstance;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition;
 use Symbiote\AdvancedWorkflow\DataObjects\WorkflowInstance;
 use Symbiote\AdvancedWorkflow\Dev\WorkflowBulkLoader;
@@ -268,7 +270,10 @@ class AdvancedWorkflowAdmin extends ModelAdmin
     public function userObjects(Member $user, $fieldName)
     {
         $list = new ArrayList();
-        $userWorkflowInstances = $this->getFieldDependentData($user, $fieldName);
+        // Read once: the list is walked twice, for the current actions and for the rows
+        $userWorkflowInstances = $this->getFieldDependentData($user, $fieldName)?->toArray() ?? [];
+        $currentActions = $this->currentActionTitles($userWorkflowInstances);
+        $targets = $this->draftTargets($userWorkflowInstances);
         foreach ($userWorkflowInstances as $instance) {
             if (!$instance->TargetID || !$instance->DefinitionID) {
                 continue;
@@ -276,12 +281,12 @@ class AdvancedWorkflowAdmin extends ModelAdmin
             // @todo can we use $this->getDefinitionFor() to fetch the "Parent" definition of $instance? Maybe
             // define $this->workflowParent()
             $effectiveWorkflow = WorkflowDefinition::get()->setUseCache(true)->byID($instance->DefinitionID);
-            $target = $instance->getTarget();
+            $target = $targets[$instance->TargetClass][(int) $instance->TargetID] ?? $instance->getTarget();
             if (!is_object($effectiveWorkflow) || !$target) {
                 continue;
             }
             $instance->setField('WorkflowTitle', $effectiveWorkflow->getField('Title'));
-            $instance->setField('WorkflowCurrentAction', $instance->getCurrentAction());
+            $instance->setField('WorkflowCurrentAction', $currentActions[(int) $instance->CurrentActionID] ?? 'N/A');
             // Note the order of property-setting here, somehow $instance->Title is overwritten by the Target
             // Title property..
             $instance->setField('Title', $target->getField('Title'));
@@ -291,6 +296,65 @@ class AdvancedWorkflowAdmin extends ModelAdmin
             $list->push($instance);
         }
         return $list;
+    }
+
+    /**
+     * The title of each workflow's current action, read for all of them at once rather than with
+     * WorkflowInstance::getCurrentAction() per row. Workflows without one are left out.
+     *
+     * @param array<int, WorkflowInstance> $instances
+     * @return array<int, string> Action title keyed by action instance ID
+     */
+    private function currentActionTitles(array $instances): array
+    {
+        $ids = [];
+        foreach ($instances as $instance) {
+            if ($instance->CurrentActionID) {
+                $ids[] = (int) $instance->CurrentActionID;
+            }
+        }
+        if (!$ids) {
+            return [];
+        }
+
+        $titles = [];
+        $actionInstances = WorkflowActionInstance::get()->byIDs(array_unique($ids))->eagerLoad('BaseAction');
+        foreach ($actionInstances as $actionInstance) {
+            $action = $actionInstance->BaseAction();
+            if ($action && $action->exists()) {
+                $titles[$actionInstance->ID] = $action->getField('Title');
+            }
+        }
+        return $titles;
+    }
+
+    /**
+     * Each workflow's target as WorkflowInstance::getTarget() finds it (the draft of a versioned
+     * record), read once per target class rather than per row. Targets not found here are left to
+     * getTarget(), which also looks outside the draft stage.
+     *
+     * @param array<int, WorkflowInstance> $instances
+     * @return array<string, array<int, DataObject>> Targets keyed by class and ID
+     */
+    private function draftTargets(array $instances): array
+    {
+        $idsByClass = [];
+        foreach ($instances as $instance) {
+            if ($instance->TargetID && $instance->TargetClass && class_exists($instance->TargetClass)) {
+                $idsByClass[$instance->TargetClass][] = (int) $instance->TargetID;
+            }
+        }
+
+        $targets = [];
+        foreach ($idsByClass as $class => $ids) {
+            $list = DataObject::singleton($class)->hasExtension(Versioned::class)
+                ? Versioned::get_by_stage($class, Versioned::DRAFT)
+                : DataList::create($class);
+            foreach ($list->byIDs(array_unique($ids)) as $target) {
+                $targets[$class][$target->ID] = $target;
+            }
+        }
+        return $targets;
     }
 
     /**

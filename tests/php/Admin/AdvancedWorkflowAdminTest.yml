@@ -1,0 +1,33 @@
+Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition:
+  review:
+    Title: 'Review'
+
+Symbiote\AdvancedWorkflow\DataObjects\WorkflowAction:
+  approve:
+    Title: 'Approve the page'
+    WorkflowDef: =>Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition.review
+
+SilverStripe\CMS\Model\SiteTree:
+  started:
+    Title: 'Waiting for approval'
+  queued:
+    Title: 'Not started yet'
+
+Symbiote\AdvancedWorkflow\DataObjects\WorkflowActionInstance:
+  approving:
+    BaseAction: =>Symbiote\AdvancedWorkflow\DataObjects\WorkflowAction.approve
+
+Symbiote\AdvancedWorkflow\DataObjects\WorkflowInstance:
+  started:
+    Title: 'Started'
+    WorkflowStatus: 'Active'
+    TargetClass: 'SilverStripe\CMS\Model\SiteTree'
+    TargetID: =>SilverStripe\CMS\Model\SiteTree.started
+    Definition: =>Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition.review
+    CurrentAction: =>Symbiote\AdvancedWorkflow\DataObjects\WorkflowActionInstance.approving
+  queued:
+    Title: 'Queued'
+    WorkflowStatus: 'Active'
+    TargetClass: 'SilverStripe\CMS\Model\SiteTree'
+    TargetID: =>SilverStripe\CMS\Model\SiteTree.queued
+    Definition: =>Symbiote\AdvancedWorkflow\DataObjects\WorkflowDefinition.review
