@@ -1,0 +1,26 @@
+SilverStripe\CMS\Model\SiteTree:
+  active:
+    Title: 'In an active workflow'
+  paused:
+    Title: 'In a paused workflow'
+  complete:
+    Title: 'In a completed workflow'
+  none:
+    Title: 'Never in a workflow'
+
+Symbiote\AdvancedWorkflow\DataObjects\WorkflowInstance:
+  active:
+    Title: 'Active'
+    WorkflowStatus: 'Active'
+    TargetClass: 'SilverStripe\CMS\Model\SiteTree'
+    TargetID: =>SilverStripe\CMS\Model\SiteTree.active
+  paused:
+    Title: 'Paused'
+    WorkflowStatus: 'Paused'
+    TargetClass: 'SilverStripe\CMS\Model\SiteTree'
+    TargetID: =>SilverStripe\CMS\Model\SiteTree.paused
+  complete:
+    Title: 'Complete'
+    WorkflowStatus: 'Complete'
+    TargetClass: 'SilverStripe\CMS\Model\SiteTree'
+    TargetID: =>SilverStripe\CMS\Model\SiteTree.complete

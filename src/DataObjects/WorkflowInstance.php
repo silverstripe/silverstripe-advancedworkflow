@@ -202,6 +202,18 @@ class WorkflowInstance extends DataObject
         }
     }
 
+    protected function onAfterWrite()
+    {
+        parent::onAfterWrite();
+        Injector::inst()->get(WorkflowService::class)->clearPrepopulatedWorkflows();
+    }
+
+    protected function onAfterDelete()
+    {
+        parent::onAfterDelete();
+        Injector::inst()->get(WorkflowService::class)->clearPrepopulatedWorkflows();
+    }
+
     /**
      * Update the current state of the workflow
      *
